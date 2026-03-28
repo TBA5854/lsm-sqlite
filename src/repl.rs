@@ -30,6 +30,9 @@ pub fn start_repl(config: Config) -> Result<()> {
                         let num = parts.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(100_000);
                         handle_gen(num, &config);
                     }
+                    "compact" => {
+                        handle_compact(&config);
+                    }
                     "query" => {
                         // Extract query between quotes or the rest of the line
                         let query_str = if line.contains('"') {
@@ -67,9 +70,25 @@ pub fn start_repl(config: Config) -> Result<()> {
 fn print_help() {
     println!("Available commands:");
     println!("  gen <num>      - Generate <num> synthetic rows and flush to SSTables");
+    println!("  compact        - Manually trigger background compaction");
     println!("  query \"<sql>\"  - Execute an approximate SQL query");
     println!("  help           - Show this help message");
     println!("  exit / quit    - Exit the REPL");
+}
+
+fn handle_compact(config: &Config) {
+    println!("Triggering manual compaction...");
+    let start = Instant::now();
+    match crate::storage::compaction::scheduler::CompactionScheduler::compact_now(config) {
+        Ok(tasks) => {
+            if tasks > 0 {
+                println!("Compaction successful! Created {} segments in {:?}", tasks, start.elapsed());
+            } else {
+                println!("No compaction tasks needed at this time (checked in {:?})", start.elapsed());
+            }
+        }
+        Err(e) => println!("Compaction error: {:?}", e),
+    }
 }
 
 fn handle_gen(num_rows: usize, config: &Config) {
@@ -86,10 +105,9 @@ fn handle_gen(num_rows: usize, config: &Config) {
         let end_idx = if i == 9 { num_rows } else { (i + 1) * chunk_size };
         let chunk = &rows[start_idx..end_idx];
         let path = format!("{}{}.aqe", path_prefix, i);
-        let mut writer = crate::storage::sstable::columnar::ColumnarWriter::new(&path).expect("Failed to create ColumnarWriter");
-        writer.write_sstable(chunk, config).expect("Failed to write Columnar SSTable");
+        crate::storage::sstable::writer::SSTableWriter::write_sstable_to_file(&path, chunk, config).expect("Failed to write Row SSTable");
     }
-    println!("Done! Generated and flushed {} rows (columnar) in {:?}", num_rows, start.elapsed());
+    println!("Done! Generated and flushed {} rows (Row-based) in {:?}", num_rows, start.elapsed());
 }
 
 fn handle_query(sql: &str, config: &Config) {
@@ -100,9 +118,22 @@ fn handle_query(sql: &str, config: &Config) {
 
     match Parser::parse(sql) {
         Ok(plan) => {
-            let pipeline = Pipeline::new(sstables);
+            let sst_dir = std::path::Path::new("data");
+            let execution_path = crate::query::planner::QueryPlanner::plan(&plan, sst_dir);
+            
             let start = Instant::now();
-            match pipeline.execute(&plan, config) {
+            let result = match execution_path {
+                crate::query::planner::ExecutionPath::Row { sstables } => {
+                    let pipeline = Pipeline::new(sstables);
+                    pipeline.execute(&plan, config)
+                }
+                crate::query::planner::ExecutionPath::Columnar { segments, columns_needed } => {
+                    let pipeline = crate::query::executor::col_pipeline::ColumnarPipeline::new(segments);
+                    pipeline.execute(&plan, &columns_needed, config)
+                }
+            };
+
+            match result {
                 Ok(result) => {
                     println!("Execution Time: {:?}", start.elapsed());
                     println!("Rows Read: {}", result.rows_read);

@@ -6,7 +6,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(c) => c,
         Err(e) => panic!("Failed to load config.toml: {:?}", e)
     };
-    println!("AQE Prototype - Phase 1 Verification");
+    let config = std::sync::Arc::new(config);
+
+    // Start background compaction
+    crate::storage::compaction::scheduler::CompactionScheduler::start_background_thread(config.clone());
+
+    println!("AQE Prototype - Phase 3 (Columnar Segments)");
     println!("------------------------------------");
     println!("Config: Accuracy Target={}, k={}, Seed={}", config.accuracy_target, config.k, config.seed);
 
@@ -14,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.len() < 2 {
         println!("Available commands: gen <num> [csv_path], query <sql>");
         println!("No arguments provided. Starting interactive REPL...");
-        return Ok(repl::start_repl(config)?);
+        return Ok(repl::start_repl((*config).clone())?);
     }
     let command = &args[1];
 
@@ -29,6 +34,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     path, meta.row_count, meta.min_ts, meta.max_ts, meta.schema_version),
                 Err(e) => println!("  {}: FAILED: {:?}", path, e),
             }
+        }
+        return Ok(());
+    } else if command == "compact" {
+        println!("Triggering manual compaction...");
+        let start = Instant::now();
+        match storage::compaction::scheduler::CompactionScheduler::compact_now(&config) {
+            Ok(tasks) => println!("Compaction finished: {} segments created in {:?}", tasks, start.elapsed()),
+            Err(e) => println!("Compaction failed: {:?}", e),
         }
         return Ok(());
     }
@@ -50,11 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let chunk_size = num_rows / 10;
             let chunk = &rows[i * chunk_size..(i + 1) * chunk_size];
             let path = format!("data/sstable_{}.aqe", i);
-            let mut writer = storage::sstable::columnar::ColumnarWriter::new(&path)?;
-            let profile = writer.write_sstable(chunk, &config)?;
-            overall_insertion.transposition_ms += profile.transposition_ms;
-            overall_insertion.io_write_ms += profile.io_write_ms;
-            overall_insertion.metadata_serialize_ms += profile.metadata_serialize_ms;
+            crate::storage::sstable::writer::SSTableWriter::write_sstable_to_file(&path, chunk, &config)?;
         }
         let duration_flush = start_flush.elapsed();
 
@@ -73,16 +82,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     } else if command == "query" {
         let sql = args.get(2).expect("Missing SQL string");
-        let mut sstables = Vec::new();
-        for i in 0..10 {
-            sstables.push(format!("data/sstable_{}.aqe", i));
-        }
-
+        let sst_dir = std::path::Path::new("data");
         let plan = query::parser::Parser::parse(sql)?;
-        let pipeline = query::executor::pipeline::Pipeline::new(sstables);
+        let execution_path = query::planner::QueryPlanner::plan(&plan, sst_dir);
         
         let start = Instant::now();
-        let result = pipeline.execute(&plan, &config)?;
+        let result = match execution_path {
+            query::planner::ExecutionPath::Row { sstables } => {
+                let pipeline = query::executor::pipeline::Pipeline::new(sstables);
+                pipeline.execute(&plan, &config)
+            }
+            query::planner::ExecutionPath::Columnar { segments, columns_needed } => {
+                let pipeline = query::executor::col_pipeline::ColumnarPipeline::new(segments);
+                pipeline.execute(&plan, &columns_needed, &config)
+            }
+        }?;
         let duration = start.elapsed();
 
         println!("Execution Time: {:?}", duration);
