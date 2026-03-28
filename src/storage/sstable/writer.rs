@@ -18,6 +18,12 @@ impl SSTableWriter {
         })
     }
 
+    pub fn write_sstable_to_file(path: &str, rows: &[RowDisk], config: &crate::config::Config) -> Result<(), StorageError> {
+        let mut writer = Self::new(path)?;
+        // Use 1% FPR and check config for crc
+        writer.write_sstable(rows, 0.01, config.verify_crc)
+    }
+
     pub fn write_sstable(&mut self, rows: &[RowDisk], fpr: f64, generate_crc: bool) -> Result<(), StorageError> {
         // 1. Magic bytes
         self.writer.write_all(MAGIC_BYTES)?;
@@ -59,6 +65,7 @@ impl SSTableWriter {
             max_ts: if max_ts == i64::MIN { 0 } else { max_ts },
             schema_version: rows.first().map(|r| r.version).unwrap_or(1),
             sums,
+            column_encodings: std::collections::HashMap::new(),
         };
 
         let metadata_bytes = bincode::serialize(&metadata).map_err(|e| {
