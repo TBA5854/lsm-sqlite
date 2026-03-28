@@ -2,17 +2,11 @@ pub struct AccuracyCalculator;
 
 impl AccuracyCalculator {
     pub fn calculate_sampling_rate(accuracy_target: f64, k: f64) -> f64 {
-        // sampling_rate = (1.0 - accuracy_target).powf(k)
-        let rate = (1.0 - accuracy_target).powf(k);
+        // Simple intuitive sampling: higher target = more samples
+        // We use accuracy_target as a baseline.
+        let rate = accuracy_target.max(0.01).min(1.0);
         
-        // Clamp to [0.05, 1.0] and warn (warn handled in calling module)
-        if rate < 0.05 {
-            0.05
-        } else if rate > 1.0 {
-            1.0
-        } else {
-            rate
-        }
+        rate
     }
 
     pub fn split_sampling_rate(sampling_rate: f64) -> (f64, f64) {
