@@ -1,4 +1,4 @@
-use crate::types::{RowDisk, get_value, Confidence};
+use crate::types::{ConfidenceFlag, RowDisk, get_value};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -12,7 +12,7 @@ impl RowSampler {
         _min_group_rows: u64,
         group_by: &Option<String>,
         config: &crate::config::Config,
-    ) -> (Vec<RowDisk>, Vec<Confidence>) {
+    ) -> (Vec<RowDisk>, Vec<ConfidenceFlag>) {
         let mut sampled_rows = Vec::new();
         let mut group_counts = std::collections::HashMap::new();
 
@@ -21,7 +21,7 @@ impl RowSampler {
             seed.hash(&mut hasher);
             offset.hash(&mut hasher);
             let h = hasher.finish();
-            
+
             let include = (h % 1000) < (row_rate * 1000.0) as u64;
 
             if include {
@@ -36,10 +36,10 @@ impl RowSampler {
             }
         }
 
-        let confidences: Vec<Confidence> = vec![Confidence(1.0)];
+        let confidences: Vec<ConfidenceFlag> = vec![ConfidenceFlag::High];
         (sampled_rows, confidences)
     }
-    
+
     pub fn is_row_sampled(offset: u64, row_rate: f64, seed: u64) -> bool {
         let mut hasher = DefaultHasher::new();
         seed.hash(&mut hasher);

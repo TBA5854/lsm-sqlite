@@ -2,3 +2,10 @@ target/
 data/
 *.aqe
 *.csv
+__pycache__/
+node_modules/
+dist/
+build/
+.next/
+.parcel-cache/
+.cache/

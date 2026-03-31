@@ -1,9 +1,10 @@
-use crate::types::{QueryResult, AggregateValue, Confidence};
-use crate::storage::sstable::reader::SSTableReader;
-use crate::storage::sstable::columnar::ColumnarReader;
-use crate::query::ast::{QueryPlan, FilterOp};
 use crate::errors::QueryError;
+use crate::query::ast::{Aggregation, PredicateExpr, QueryPlan};
 use crate::query::executor::aggregator::Aggregator;
+use crate::storage::columnar::reader::ColumnarReader;
+use crate::storage::sstable::reader::SSTableReader;
+use crate::types::{AggregateValue, ConfidenceFlag, QueryResult, StoragePath};
+use crate::utils::aligned_vec::AlignedVec;
 
 pub struct Pipeline {
     pub sstables: Vec<String>,
@@ -14,11 +15,20 @@ impl Pipeline {
         Self { sstables }
     }
 
-    pub fn execute(&self, plan: &QueryPlan, config: &crate::config::Config) -> Result<QueryResult, QueryError> {
+    pub fn execute(
+        &self,
+        plan: &QueryPlan,
+        config: &crate::config::Config,
+        mask: Option<&std::collections::HashSet<u64>>,
+        skip_dedup: bool,
+    ) -> Result<QueryResult, QueryError> {
         let mut overall_profile = crate::types::QueryProfile::default();
-        
+
         // 1. Metadata-Only Fast Path (for global COUNT/SUM/AVG without filters)
-        if plan.filter.is_none() && plan.group_by.is_none() {
+        if plan.filter.is_none()
+            && plan.group_by.is_none()
+            && !matches!(plan.aggregation, Aggregation::ApproxPercentile(_, _))
+        {
             let mut total_count = 0u64;
             let mut total_sum = 0.0;
             let mut possible = true;
@@ -26,16 +36,21 @@ impl Pipeline {
 
             for path in &self.sstables {
                 // Try Columnar first
-                if let Ok(meta) = ColumnarReader::get_metadata(path) {
+                if let Ok(reader) = ColumnarReader::new(path.into(), 0) {
+                    let meta = &reader.metadata;
                     found_any = true;
                     total_count += meta.row_count;
                     match &plan.aggregation {
-                        crate::query::ast::Aggregation::Count => {}
-                        crate::query::ast::Aggregation::Sum(col) | crate::query::ast::Aggregation::Avg(col) => {
-                            if let Some(s) = meta.sums.get(col) {
-                                total_sum += *s;
-                            } else { possible = false; break; }
+                        Aggregation::Count => {}
+                        Aggregation::Sum(col) | Aggregation::Avg(col) => {
+                            if let Some(c_meta) = meta.columns.get(col) {
+                                total_sum += c_meta.sum;
+                            } else {
+                                possible = false;
+                                break;
+                            }
                         }
+                        Aggregation::ApproxPercentile(_, _) => unreachable!(),
                     }
                     continue;
                 }
@@ -45,36 +60,54 @@ impl Pipeline {
                     found_any = true;
                     total_count += meta.row_count;
                     match &plan.aggregation {
-                        crate::query::ast::Aggregation::Count => {}
-                        crate::query::ast::Aggregation::Sum(col) | crate::query::ast::Aggregation::Avg(col) => {
-                            // Find column index from schema to match metadata col_N
-                            if let Some(idx) = config.schema.columns.iter().position(|c| &c.name == col) {
+                        Aggregation::Count => {}
+                        Aggregation::Sum(col) | Aggregation::Avg(col) => {
+                            if let Some(idx) = config.schema.col_index(col) {
                                 let key = format!("col_{}", idx);
-                                if let Some(s) = meta.sums.get(&key) {
-                                    total_sum += *s;
-                                } else { possible = false; break; }
-                            } else { possible = false; break; }
+                                if let Some(c) = meta.columns.get(&key) {
+                                    total_sum += c.sum;
+                                } else {
+                                    possible = false;
+                                    break;
+                                }
+                            } else {
+                                possible = false;
+                                break;
+                            }
                         }
+                        Aggregation::ApproxPercentile(_, _) => unreachable!(),
                     }
-                } else { possible = false; break; }
+                } else {
+                    possible = false;
+                    break;
+                }
             }
 
             if possible && found_any {
                 let value = match &plan.aggregation {
-                    crate::query::ast::Aggregation::Count => AggregateValue::Scalar(total_count as f64),
-                    crate::query::ast::Aggregation::Sum(_) => AggregateValue::Scalar(total_sum),
-                    crate::query::ast::Aggregation::Avg(_) => {
-                        if total_count > 0 { AggregateValue::Scalar(total_sum / total_count as f64) } 
-                        else { AggregateValue::Empty }
+                    Aggregation::Count => AggregateValue::Scalar(total_count as f64),
+                    Aggregation::Sum(_) => AggregateValue::Scalar(total_sum),
+                    Aggregation::Avg(_) => {
+                        if total_count > 0 {
+                            AggregateValue::Scalar(total_sum / total_count as f64)
+                        } else {
+                            AggregateValue::Empty
+                        }
                     }
+                    Aggregation::ApproxPercentile(_, _) => unreachable!(),
                 };
-                
+
                 return Ok(QueryResult {
                     value,
-                    confidence: Confidence(1.0), // Exact
-                    rows_read: 0, // No rows actually read
+                    confidence: ConfidenceFlag::Exact,
+                    rows_scanned: 0,
+                    sampling_rate: 1.0,
+                    estimated_variance: 0.0,
+                    storage_path: StoragePath::Row,
                     warnings: vec!["Metadata Fast-Path: Result is exact".to_string()],
                     profile: overall_profile,
+                    aqp: None,
+                    next_offset: None,
                 });
             }
         }
@@ -83,14 +116,18 @@ impl Pipeline {
         let start_sampling = std::time::Instant::now();
         let sampling_rate = crate::aqp::accuracy::AccuracyCalculator::calculate_sampling_rate(
             config.accuracy_target,
-            config.k
+            config.k,
         );
-        let (sst_rate, row_rate) = crate::aqp::accuracy::AccuracyCalculator::split_sampling_rate(sampling_rate);
+        let (sst_rate, row_rate) =
+            crate::aqp::accuracy::AccuracyCalculator::split_sampling_rate(sampling_rate);
         overall_profile.sst_sampling_ms = start_sampling.elapsed().as_secs_f64() * 1000.0;
 
         let mut warnings = Vec::new();
         if sampling_rate < 0.05 {
-            warnings.push(format!("Sampling rate clamped to 0.05 (calculated: {})", (1.0 - config.accuracy_target).powf(config.k)));
+            warnings.push(format!(
+                "Sampling rate clamped to 0.05 (calculated: {})",
+                (1.0 - config.accuracy_target).powf(config.k)
+            ));
         }
 
         // 2. Bloom filter check (equality only)
@@ -100,7 +137,8 @@ impl Pipeline {
 
         // 3. SSTable-level sampling
         let start_sst_sample = std::time::Instant::now();
-        let sst_with_counts: Vec<(String, u64)> = filtered_sstables.iter()
+        let sst_with_counts: Vec<(String, u64)> = filtered_sstables
+            .iter()
             .map(|path| {
                 let count = self.get_row_count(path);
                 (path.clone(), count)
@@ -110,167 +148,233 @@ impl Pipeline {
         let sampled_sst_paths = crate::aqp::sampler::sst_sampler::SSTSampler::sample_sstables(
             &sst_with_counts,
             sst_rate,
-            config.seed
+            config.seed,
         );
 
-        let sampled_sst_paths_with_counts: Vec<(String, u64)> = sampled_sst_paths.into_iter().filter_map(|p| {
-            sst_with_counts.iter().find(|(path, _)| *path == p).cloned()
-        }).collect();
+        let sampled_sst_paths_with_counts: Vec<(String, u64)> = sampled_sst_paths
+            .into_iter()
+            .filter_map(|p| sst_with_counts.iter().find(|(path, _)| *path == p).cloned())
+            .collect();
         overall_profile.sst_sampling_ms += start_sst_sample.elapsed().as_secs_f64() * 1000.0;
 
         // 4. Row-level sampling and Scanning
         let required_cols = plan.required_columns();
-        
-        let start_scan = std::time::Instant::now();
-        let mut i64_cols_all = std::collections::HashMap::new();
-        let mut f64_cols_all = std::collections::HashMap::new();
-        
-        // For simplicity, we'll assume all SSTables are columnar for this path.
-        // In a real system, we'd have a way to handle both.
-        for (path, _) in &sampled_sst_paths_with_counts {
-            let reader = ColumnarReader::new(path);
-            for col in &required_cols {
-                if let Ok(data) = reader.read_column_i64(col) {
-                    i64_cols_all.entry(col.clone()).or_insert(Vec::new()).extend(data);
-                } else if let Ok(data) = reader.read_column_f64(col) {
-                    f64_cols_all.entry(col.clone()).or_insert(Vec::new()).extend(data);
-                }
-            }
-        }
-        overall_profile.io_read_ms = start_scan.elapsed().as_secs_f64() * 1000.0;
-        overall_profile.deserialization_ms = 0.0; // Minimal in columnar
+        let needed_indices: Vec<usize> = required_cols
+            .iter()
+            .map(|name| config.schema.col_index(name).expect("Column not in schema"))
+            .collect();
 
-        // 5. Filtering and Sampling (Columnar)
-        let start_filter = std::time::Instant::now();
-        let filtered_indices = self.apply_filter_columnar(&i64_cols_all, &f64_cols_all, plan);
-        
-        let mut final_i64 = std::collections::HashMap::new();
-        let mut final_f64 = std::collections::HashMap::new();
-        
-        let mut sampled_count = 0;
-        for idx in filtered_indices {
-            // Apply row-level sampling
-            if crate::aqp::sampler::row_sampler::RowSampler::is_row_sampled(idx as u64, row_rate, config.seed) {
-                sampled_count += 1;
-                for (col, data) in &i64_cols_all {
-                    final_i64.entry(col.clone()).or_insert(Vec::new()).push(data[idx]);
-                }
-                for (col, data) in &f64_cols_all {
-                    final_f64.entry(col.clone()).or_insert(Vec::new()).push(data[idx]);
-                }
-            }
-        }
-        overall_profile.filtering_ms = start_filter.elapsed().as_secs_f64() * 1000.0;
-
-        if sampled_count == 0 {
-             return Ok(QueryResult {
-                 value: AggregateValue::Empty,
-                 confidence: Confidence(0.0),
-                 warnings: vec!["Empty sample obtained".to_string()],
-                 rows_read: 0,
-                 profile: overall_profile,
-             });
-        }
-
-        // 6. Aggregation
-        let start_agg = std::time::Instant::now();
-        let aggregator = Aggregator::new(plan.aggregation.clone(), plan.group_by.clone(), config.min_group_rows, config);
-        let agg_value = aggregator.aggregate_columnar(&final_i64, &final_f64);
-        overall_profile.aggregation_ms = start_agg.elapsed().as_secs_f64() * 1000.0;
-
-        // 7. Scale result
-        let scaled_value = crate::aqp::estimator::Estimator::scale_result(
-            agg_value,
-            &plan.aggregation,
-            sampling_rate
-        );
-
-        // 8. Confidence check
-        let total_sampled = sampled_count;
-        let score = if total_sampled == 0 {
-            0.0
-        } else {
-            (1.0 - (1.96 / (total_sampled as f64).sqrt())).max(0.0)
+        let filter_col_idx = None;
+        let group_col_idx = plan
+            .group_by
+            .as_ref()
+            .and_then(|g| config.schema.col_index(g));
+        let agg_col_idx = match &plan.aggregation {
+            Aggregation::Count => None,
+            Aggregation::Sum(col)
+            | Aggregation::Avg(col)
+            | Aggregation::ApproxPercentile(col, _) => config.schema.col_index(col),
         };
-        
-        let confidence = Confidence(score);
-        if total_sampled < config.low_confidence_threshold as usize {
-            warnings.push(format!("Low sample count: {} (Target: {})", total_sampled, config.low_confidence_threshold));
-        }
+        let user_id_idx = config.schema.col_index("user_id");
 
+        let mut final_count = 0;
+        let mut final_i64: std::collections::HashMap<usize, AlignedVec<i64>> =
+            std::collections::HashMap::new();
+        let mut final_f64: std::collections::HashMap<usize, AlignedVec<f64>> =
+            std::collections::HashMap::new();
+        let mut seen = if skip_dedup {
+            std::collections::HashSet::new()
+        } else {
+            mask.cloned().unwrap_or_default()
+        };
+        let scan_offset = plan.offset.unwrap_or(0);
+        let scan_limit = plan.limit;
+        let mut rows_matched: u64 = 0;
+
+        'outer: for (path, _) in &sampled_sst_paths_with_counts {
+            if let Ok(reader) = ColumnarReader::new(path.into(), 0) {
+                let start_seg_scan = std::time::Instant::now();
+
+                // LOAD ALL NEEDED COLUMNS ONCE PER SEGMENT
+                let mut seg_i64: std::collections::HashMap<usize, AlignedVec<i64>> =
+                    std::collections::HashMap::new();
+                let mut seg_f64: std::collections::HashMap<usize, AlignedVec<f64>> =
+                    std::collections::HashMap::new();
+
+                for &idx in &needed_indices {
+                    let col_name = &config.schema.columns[idx].name;
+                    let col_type = &config.schema.columns[idx].r#type;
+                    if col_type == "i64" {
+                        if let Ok(data) = reader.read_column_i64(col_name) {
+                            seg_i64.insert(idx, data);
+                        }
+                    } else if col_type == "f64" {
+                        if let Ok(data) = reader.read_column_f64(col_name) {
+                            seg_f64.insert(idx, data);
+                        }
+                    }
+                }
+                overall_profile.io_read_ms += start_seg_scan.elapsed().as_secs_f64() * 1000.0;
+
+                // 2. Filter this segment
+                let start_seg_filter = std::time::Instant::now();
+                let seg_filtered_indices = self.apply_filter_columnar_indexed(
+                    &seg_i64,
+                    &seg_f64,
+                    plan,
+                    filter_col_idx,
+                    config,
+                );
+
+                if seg_filtered_indices.is_empty() {
+                    continue;
+                }
+
+                // 4. Sample and Deduplicate
+                for &idx in &seg_filtered_indices {
+                    // Deduplication
+                    if !skip_dedup {
+                        if let Some(u_idx) = user_id_idx {
+                            if let Some(user_ids) = seg_i64.get(&u_idx) {
+                                let uid = user_ids[idx] as u64;
+                                if seen.contains(&uid) {
+                                    continue;
+                                }
+                                seen.insert(uid);
+                            }
+                        }
+                    }
+
+                    // Offset/limit: skip rows before offset, stop after limit
+                    if rows_matched < scan_offset {
+                        rows_matched += 1;
+                        continue;
+                    }
+                    if let Some(lim) = scan_limit {
+                        if rows_matched >= scan_offset + lim {
+                            break 'outer;
+                        }
+                    }
+
+                    if crate::aqp::sampler::row_sampler::RowSampler::is_row_sampled(
+                        idx as u64,
+                        row_rate,
+                        config.seed,
+                    ) {
+                        rows_matched += 1;
+                        final_count += 1;
+                        for &col_idx in &needed_indices {
+                            if let Some(data) = seg_i64.get(&col_idx) {
+                                final_i64
+                                    .entry(col_idx)
+                                    .or_insert_with(AlignedVec::new)
+                                    .push(data[idx]);
+                            } else if let Some(data) = seg_f64.get(&col_idx) {
+                                final_f64
+                                    .entry(col_idx)
+                                    .or_insert_with(AlignedVec::new)
+                                    .push(data[idx]);
+                            }
+                        }
+                    } else {
+                        rows_matched += 1;
+                    }
+                }
+                overall_profile.filtering_ms += start_seg_filter.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
+        overall_profile.deserialization_ms = 0.0;
+
+        // 6. Final Aggregation
+        let aggregator = Aggregator::new(
+            plan.aggregation.clone(),
+            plan.group_by.clone(),
+            config.min_group_rows,
+            config,
+        );
+        let (agg_value, variance) =
+            aggregator.aggregate_columnar(&final_i64, &final_f64, agg_col_idx, group_col_idx);
+
+        let next_offset = scan_limit.map(|lim| scan_offset + lim);
         Ok(QueryResult {
-            value: scaled_value,
-            confidence,
-            warnings,
-            rows_read: total_sampled,
+            value: agg_value,
+            confidence: ConfidenceFlag::High,
+            rows_scanned: final_count,
+            sampling_rate: 1.0,
+            estimated_variance: variance,
+            storage_path: StoragePath::Columnar,
+            warnings: Vec::new(),
             profile: overall_profile,
+            aqp: None,
+            next_offset,
         })
     }
 
     fn apply_bloom_filter(&self, plan: &QueryPlan) -> Vec<String> {
-        if let Some(filter) = &plan.filter {
-            if filter.op == FilterOp::Eq && filter.column == "user_id" {
-                if let Ok(user_id) = filter.value.parse::<u64>() {
-                    return self.sstables.iter()
-                        .filter(|path| {
-                            let reader = SSTableReader::new(path);
-                            // Only works for old format. Columnar has no bloom yet.
-                            if let Ok(bloom) = reader.get_bloom_filter() {
-                                bloom.contains(user_id)
-                            } else {
-                                true // Fallback to scan if bloom missing/error
-                            }
-                        })
-                        .cloned()
-                        .collect();
-                }
-            }
-        }
+        let _ = plan;
         self.sstables.clone()
     }
 
     fn get_row_count(&self, path: &str) -> u64 {
         // Try columnar first
-        if let Ok(meta) = ColumnarReader::get_metadata(path) {
-            return meta.row_count;
+        if let Ok(reader) = ColumnarReader::new(path.into(), 0) {
+            return reader.metadata.row_count;
         }
-        
+
         // Fallback to old format
         let reader = SSTableReader::new(path);
         reader.get_metadata().map(|m| m.row_count).unwrap_or(0)
     }
 
-    fn apply_filter_columnar(&self, i64_cols: &std::collections::HashMap<String, Vec<i64>>, f64_cols: &std::collections::HashMap<String, Vec<f64>>, plan: &QueryPlan) -> Vec<usize> {
-        let row_count = i64_cols.values().next().map(|v| v.len())
+    fn apply_filter_columnar_indexed(
+        &self,
+        i64_cols: &std::collections::HashMap<usize, AlignedVec<i64>>,
+        f64_cols: &std::collections::HashMap<usize, AlignedVec<f64>>,
+        plan: &QueryPlan,
+        filter_col_idx: Option<usize>,
+        config: &crate::config::Config,
+    ) -> Vec<usize> {
+        let row_count = i64_cols
+            .values()
+            .next()
+            .map(|v| v.len())
             .or_else(|| f64_cols.values().next().map(|v| v.len()))
             .unwrap_or(0);
 
-        if let Some(filter) = &plan.filter {
-            let mut indices = Vec::new();
-            if let Some(vals) = i64_cols.get(&filter.column) {
-                if let Ok(filter_val) = filter.value.parse::<i64>() {
-                    match filter.op {
-                        FilterOp::Eq => for (i, &v) in vals.iter().enumerate() { if v == filter_val { indices.push(i); } },
-                        FilterOp::Gt => for (i, &v) in vals.iter().enumerate() { if v > filter_val { indices.push(i); } },
-                        FilterOp::Lt => for (i, &v) in vals.iter().enumerate() { if v < filter_val { indices.push(i); } },
-                        FilterOp::Ge => for (i, &v) in vals.iter().enumerate() { if v >= filter_val { indices.push(i); } },
-                        FilterOp::Le => for (i, &v) in vals.iter().enumerate() { if v <= filter_val { indices.push(i); } },
-                    }
-                }
-            } else if let Some(vals) = f64_cols.get(&filter.column) {
-                if let Ok(filter_val) = filter.value.parse::<f64>() {
-                    match filter.op {
-                        FilterOp::Eq => for (i, &v) in vals.iter().enumerate() { if (v - filter_val).abs() < f64::EPSILON { indices.push(i); } },
-                        FilterOp::Gt => for (i, &v) in vals.iter().enumerate() { if v > filter_val { indices.push(i); } },
-                        FilterOp::Lt => for (i, &v) in vals.iter().enumerate() { if v < filter_val { indices.push(i); } },
-                        FilterOp::Ge => for (i, &v) in vals.iter().enumerate() { if v >= filter_val { indices.push(i); } },
-                        FilterOp::Le => for (i, &v) in vals.iter().enumerate() { if v <= filter_val { indices.push(i); } },
-                    }
-                }
+        let mut indices = Vec::with_capacity(row_count);
+        for i in 0..row_count {
+            let matches = plan.filter.as_ref().map_or(true, |expr| {
+                eval_expr_on_columnar(expr, i64_cols, f64_cols, config, filter_col_idx, i)
+            });
+
+            if matches {
+                indices.push(i);
             }
-            indices
-        } else {
-            (0..row_count).collect()
         }
+        indices
     }
+}
+
+fn eval_expr_on_columnar(
+    expr: &PredicateExpr,
+    i64_cols: &std::collections::HashMap<usize, AlignedVec<i64>>,
+    f64_cols: &std::collections::HashMap<usize, AlignedVec<f64>>,
+    config: &crate::config::Config,
+    filter_col_idx: Option<usize>,
+    row_idx: usize,
+) -> bool {
+    expr.eval_value(&|column| {
+        let idx = if let Some(idx) = filter_col_idx {
+            idx
+        } else {
+            config.schema.col_index(column)?
+        };
+        if let Some(vals) = i64_cols.get(&idx) {
+            Some(crate::types::Value::Int(vals[row_idx]))
+        } else {
+            f64_cols
+                .get(&idx)
+                .map(|vals| crate::types::Value::Float(vals[row_idx]))
+        }
+    })
 }
