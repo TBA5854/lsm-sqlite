@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AQE_BIN = ROOT / "target" / "release" / "lsm"
 DATA_DIR = ROOT / "data"
 BENCH_DIR = ROOT / "bench"
-DEFAULT_ROWS = 1_000_000
+DEFAULT_ROWS = 50_000_000
 DEFAULT_CSV = DATA_DIR / "final_bench_10m.csv"
 DEFAULT_SQLITE = DATA_DIR / "final_bench_10m.db"
 DEFAULT_RESULTS_JSON = BENCH_DIR / "final_bench_results.json"
@@ -656,7 +656,7 @@ def main() -> None:
     run_checked(["cargo", "build", "--release"])
 
     ensure_csv(args.rows, args.csv_path, args.reuse_data)
-    ensure_sqlite(args.rows, args.csv_path, args.sqlite_path, args.reuse_sqlite)
+    # ensure_sqlite(args.rows, args.csv_path, args.sqlite_path, args.reuse_sqlite)
     ensure_aqe(args.rows, args.csv_path, args.reuse_aqe)
 
     conn = sqlite3.connect(args.sqlite_path)

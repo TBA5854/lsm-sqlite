@@ -213,7 +213,7 @@ def init_dataset(rows: int = 1_000_000):
 
 
 @app.post("/api/init/sqlite")
-def init_sqlite(rows: int = 1_000_000):
+def init_sqlite(rows: int = 50_000_000):
     """Build SQLite DB from the CSV. Creates data/final_bench_10m.db."""
     csv_path = DATA_DIR / "final_bench_10m.csv"
     db_path = DATA_DIR / "final_bench_10m.db"

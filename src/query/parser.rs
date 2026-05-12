@@ -246,6 +246,17 @@ mod tests {
     }
 
     #[test]
+    fn parses_limit_offset_with_where() {
+        let plan = Parser::parse(
+            "SELECT COUNT(*) FROM logs WHERE level > 500 LIMIT 100 OFFSET 100",
+        )
+        .unwrap();
+        assert_eq!(plan.limit, Some(100));
+        assert_eq!(plan.offset, Some(100));
+        assert!(plan.filter.is_some());
+    }
+
+    #[test]
     fn parses_approx_percentile() {
         let plan =
             Parser::parse("SELECT APPROX_PERCENTILE(level, 0.95) FROM logs WHERE status = 0")
