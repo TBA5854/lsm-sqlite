@@ -1,0 +1,26 @@
+[
+  {
+    "rows": 1000,
+    "duckdb_bytes": 536576,
+    "sqlite_bytes": 40960,
+    "parquet_bytes": 17388,
+    "csv_bytes": 36520,
+    "scale": 1000
+  },
+  {
+    "rows": 10000,
+    "duckdb_bytes": 536576,
+    "sqlite_bytes": 331776,
+    "parquet_bytes": 119698,
+    "csv_bytes": 374647,
+    "scale": 10000
+  },
+  {
+    "rows": 100000,
+    "duckdb_bytes": 1323008,
+    "sqlite_bytes": 3383296,
+    "parquet_bytes": 1036175,
+    "csv_bytes": 3845772,
+    "scale": 100000
+  }
+]

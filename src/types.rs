@@ -1,6 +1,151 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use crate::storage::columnar::encoding::{CompressionType, EncodingType};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DataType {
+    Bool,
+    Int8,
+    Int16,
+    Int32,
+    Int64,
+    UInt8,
+    UInt16,
+    UInt32,
+    UInt64,
+    Float32,
+    Float64,
+    Varchar,
+    Blob,
+    Date,
+    Timestamp,
+    Null,
+    Json,
+    Array,
+}
+
+impl DataType {
+    pub fn is_numeric(&self) -> bool {
+        matches!(
+            self,
+            DataType::Int8
+                | DataType::Int16
+                | DataType::Int32
+                | DataType::Int64
+                | DataType::UInt8
+                | DataType::UInt16
+                | DataType::UInt32
+                | DataType::UInt64
+                | DataType::Float32
+                | DataType::Float64
+        )
+    }
+
+    pub fn is_integer(&self) -> bool {
+        matches!(
+            self,
+            DataType::Int8
+                | DataType::Int16
+                | DataType::Int32
+                | DataType::Int64
+                | DataType::UInt8
+                | DataType::UInt16
+                | DataType::UInt32
+                | DataType::UInt64
+        )
+    }
+
+    pub fn is_float(&self) -> bool {
+        matches!(self, DataType::Float32 | DataType::Float64)
+    }
+
+    pub fn is_string(&self) -> bool {
+        matches!(self, DataType::Varchar)
+    }
+}
+
+impl std::fmt::Display for DataType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DataType::Bool => write!(f, "BOOL"),
+            DataType::Int8 => write!(f, "TINYINT"),
+            DataType::Int16 => write!(f, "SMALLINT"),
+            DataType::Int32 => write!(f, "INT"),
+            DataType::Int64 => write!(f, "BIGINT"),
+            DataType::UInt8 => write!(f, "UTINYINT"),
+            DataType::UInt16 => write!(f, "USMALLINT"),
+            DataType::UInt32 => write!(f, "UINT"),
+            DataType::UInt64 => write!(f, "UBIGINT"),
+            DataType::Float32 => write!(f, "FLOAT"),
+            DataType::Float64 => write!(f, "DOUBLE"),
+            DataType::Varchar => write!(f, "VARCHAR"),
+            DataType::Blob => write!(f, "BLOB"),
+            DataType::Date => write!(f, "DATE"),
+            DataType::Timestamp => write!(f, "TIMESTAMP"),
+            DataType::Null => write!(f, "NULL"),
+            DataType::Json => write!(f, "JSON"),
+            DataType::Array => write!(f, "ARRAY"),
+        }
+    }
+}
+
+impl Value {
+    pub fn data_type(&self) -> DataType {
+        match self {
+            Value::Int(_) => DataType::Int64,
+            Value::Float(_) => DataType::Float64,
+            Value::String(_) => DataType::Varchar,
+            Value::Json(_) => DataType::Json,
+            Value::Array(_) => DataType::Array,
+            Value::Null => DataType::Null,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ColumnDef {
+    pub name: String,
+    pub data_type: DataType,
+    pub nullable: bool,
+    pub default_value: Option<Value>,
+    pub encoding_hint: Option<EncodingType>,
+    pub compression_hint: Option<CompressionType>,
+}
+
+impl ColumnDef {
+    pub fn new(name: impl Into<String>, data_type: DataType) -> Self {
+        Self {
+            name: name.into(),
+            data_type,
+            nullable: true,
+            default_value: None,
+            encoding_hint: None,
+            compression_hint: None,
+        }
+    }
+
+    pub fn not_null(mut self) -> Self {
+        self.nullable = false;
+        self
+    }
+
+    pub fn with_default(mut self, value: Value) -> Self {
+        self.default_value = Some(value);
+        self
+    }
+
+    pub fn with_encoding(mut self, encoding: EncodingType) -> Self {
+        self.encoding_hint = Some(encoding);
+        self
+    }
+
+    pub fn with_compression(mut self, compression: CompressionType) -> Self {
+        self.compression_hint = Some(compression);
+        self
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct RowDisk {
     pub version: u32,
@@ -92,6 +237,26 @@ pub enum Value {
     Int(i64),
     Float(f64),
     String(String),
+    /// JSON stored as a serialized JSON string
+    Json(String),
+    /// Homogeneous array of Values
+    Array(Vec<Value>),
+    Null,
+}
+
+impl Eq for Value {}
+
+impl std::hash::Hash for Value {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Value::Int(v) => v.hash(state),
+            Value::Float(v) => v.to_bits().hash(state),
+            Value::String(v) | Value::Json(v) => v.hash(state),
+            Value::Array(items) => items.hash(state),
+            Value::Null => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]

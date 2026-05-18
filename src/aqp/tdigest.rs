@@ -48,6 +48,15 @@ impl TDigest {
         digest
     }
 
+    /// Add a single value to the digest.
+    pub fn add(&mut self, value: f64) {
+        self.centroids.push(Centroid { mean: value, weight: 1.0 });
+        self.total_weight += 1.0;
+        if self.centroids.len() > self.compression * 10 {
+            self.compress();
+        }
+    }
+
     pub fn merge(&mut self, other: &TDigest) {
         if other.centroids.is_empty() {
             return;

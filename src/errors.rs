@@ -41,6 +41,32 @@ pub enum SamplingError {
 }
 
 #[derive(Error, Debug)]
+pub enum CatalogError {
+    #[error("table not found: {0}")]
+    TableNotFound(String),
+    #[error("table already exists: {0}")]
+    TableAlreadyExists(String),
+    #[error("column not found: {table}.{column}")]
+    ColumnNotFound { table: String, column: String },
+    #[error("type mismatch on column '{column}': expected {expected}, got {actual}")]
+    TypeMismatch {
+        column: String,
+        expected: crate::types::DataType,
+        actual: crate::types::DataType,
+    },
+    #[error("null constraint violated on column '{0}'")]
+    NullConstraintViolated(String),
+    #[error("schema has no columns")]
+    EmptySchema,
+    #[error("duplicate column name: {0}")]
+    DuplicateColumn(String),
+    #[error("row has {got} values but table has {expected} columns")]
+    ColumnCountMismatch { expected: usize, got: usize },
+    #[error("storage error: {0}")]
+    Storage(#[from] crate::storage::page::PageError),
+}
+
+#[derive(Error, Debug)]
 pub enum ConfigError {
     #[error("Config parse error: {0}")]
     ParseError(#[from] toml::de::Error),

@@ -1,0 +1,310 @@
+e2e/full_scan/count_star/1000
+                        time:   [4.0147 µs 4.0418 µs 4.0706 µs]
+                        thrpt:  [245.66 Melem/s 247.41 Melem/s 249.09 Melem/s]
+                 change:
+                        time:   [+1.0156% +2.1554% +3.8067%] (p = 0.00 < 0.05)
+                        thrpt:  [-3.6671% -2.1099% -1.0053%]
+                        Performance has regressed.
+Found 10 outliers among 100 measurements (10.00%)
+  2 (2.00%) low mild
+  5 (5.00%) high mild
+  3 (3.00%) high severe
+e2e/full_scan/sum_amount/1000
+                        time:   [173.18 µs 174.66 µs 176.26 µs]
+                        thrpt:  [5.6736 Melem/s 5.7254 Melem/s 5.7743 Melem/s]
+                 change:
+                        time:   [+4.9301% +5.7968% +6.7370%] (p = 0.00 < 0.05)
+                        thrpt:  [-6.3117% -5.4791% -4.6984%]
+                        Performance has regressed.
+Found 14 outliers among 100 measurements (14.00%)
+  6 (6.00%) low mild
+  6 (6.00%) high mild
+  2 (2.00%) high severe
+e2e/full_scan/avg_level/1000
+                        time:   [173.71 µs 174.96 µs 176.15 µs]
+                        thrpt:  [5.6770 Melem/s 5.7157 Melem/s 5.7566 Melem/s]
+                 change:
+                        time:   [-1.1179% +0.0893% +1.2878%] (p = 0.90 > 0.05)
+                        thrpt:  [-1.2714% -0.0893% +1.1306%]
+                        No change in performance detected.
+Found 7 outliers among 100 measurements (7.00%)
+  4 (4.00%) low mild
+  1 (1.00%) high mild
+  2 (2.00%) high severe
+e2e/full_scan/min_max_amount/1000
+                        time:   [6.7370 µs 6.7713 µs 6.8082 µs]
+                        thrpt:  [146.88 Melem/s 147.68 Melem/s 148.43 Melem/s]
+                 change:
+                        time:   [+2.0972% +3.0179% +3.9859%] (p = 0.00 < 0.05)
+                        thrpt:  [-3.8331% -2.9295% -2.0541%]
+                        Performance has regressed.
+Found 4 outliers among 100 measurements (4.00%)
+  2 (2.00%) low mild
+  2 (2.00%) high severe
+e2e/full_scan/count_star/10000
+                        time:   [46.217 µs 46.412 µs 46.601 µs]
+                        thrpt:  [214.59 Melem/s 215.46 Melem/s 216.37 Melem/s]
+                 change:
+                        time:   [-0.3032% +1.0712% +2.2783%] (p = 0.11 > 0.05)
+                        thrpt:  [-2.2276% -1.0599% +0.3041%]
+                        No change in performance detected.
+Found 22 outliers among 100 measurements (22.00%)
+  7 (7.00%) low severe
+  5 (5.00%) low mild
+  4 (4.00%) high mild
+  6 (6.00%) high severe
+e2e/full_scan/sum_amount/10000
+                        time:   [1.7057 ms 1.7142 ms 1.7237 ms]
+                        thrpt:  [5.8013 Melem/s 5.8337 Melem/s 5.8628 Melem/s]
+                 change:
+                        time:   [-1.1925% +0.2271% +1.5070%] (p = 0.75 > 0.05)
+                        thrpt:  [-1.4846% -0.2265% +1.2069%]
+                        No change in performance detected.
+Found 9 outliers among 100 measurements (9.00%)
+  1 (1.00%) low severe
+  3 (3.00%) low mild
+  3 (3.00%) high mild
+  2 (2.00%) high severe
+e2e/full_scan/avg_level/10000
+                        time:   [1.7159 ms 1.7240 ms 1.7324 ms]
+                        thrpt:  [5.7725 Melem/s 5.8005 Melem/s 5.8280 Melem/s]
+                 change:
+                        time:   [+1.2548% +2.0821% +2.8773%] (p = 0.00 < 0.05)
+                        thrpt:  [-2.7969% -2.0397% -1.2392%]
+                        Performance has regressed.
+Found 3 outliers among 100 measurements (3.00%)
+  2 (2.00%) low mild
+  1 (1.00%) high mild
+e2e/full_scan/min_max_amount/10000
+                        time:   [48.178 µs 48.514 µs 48.974 µs]
+                        thrpt:  [204.19 Melem/s 206.13 Melem/s 207.56 Melem/s]
+                 change:
+                        time:   [-1.1621% +0.3303% +1.5921%] (p = 0.67 > 0.05)
+                        thrpt:  [-1.5672% -0.3292% +1.1758%]
+                        No change in performance detected.
+Found 7 outliers among 100 measurements (7.00%)
+  1 (1.00%) low severe
+  2 (2.00%) low mild
+  2 (2.00%) high mild
+  2 (2.00%) high severe
+e2e/full_scan/count_star/100000
+                        time:   [509.57 µs 513.83 µs 518.52 µs]
+                        thrpt:  [192.86 Melem/s 194.62 Melem/s 196.24 Melem/s]
+                 change:
+                        time:   [-1.8073% -0.0852% +1.4315%] (p = 0.92 > 0.05)
+                        thrpt:  [-1.4113% +0.0853% +1.8405%]
+                        No change in performance detected.
+Found 18 outliers among 100 measurements (18.00%)
+  12 (12.00%) low mild
+  3 (3.00%) high mild
+  3 (3.00%) high severe
+e2e/full_scan/sum_amount/100000
+                        time:   [19.694 ms 19.799 ms 19.911 ms]
+                        thrpt:  [5.0223 Melem/s 5.0509 Melem/s 5.0777 Melem/s]
+                 change:
+                        time:   [-5.1991% -3.9403% -2.7200%] (p = 0.00 < 0.05)
+                        thrpt:  [+2.7960% +4.1019% +5.4842%]
+                        Performance has improved.
+Found 3 outliers among 100 measurements (3.00%)
+  1 (1.00%) high mild
+  2 (2.00%) high severe
+e2e/full_scan/avg_level/100000
+                        time:   [19.754 ms 19.884 ms 20.031 ms]
+                        thrpt:  [4.9923 Melem/s 5.0292 Melem/s 5.0622 Melem/s]
+                 change:
+                        time:   [-9.1581% -6.9642% -4.8947%] (p = 0.00 < 0.05)
+                        thrpt:  [+5.1467% +7.4855% +10.081%]
+                        Performance has improved.
+Found 11 outliers among 100 measurements (11.00%)
+  1 (1.00%) low mild
+  6 (6.00%) high mild
+  4 (4.00%) high severe
+e2e/full_scan/min_max_amount/100000
+                        time:   [548.44 µs 551.98 µs 555.46 µs]
+                        thrpt:  [180.03 Melem/s 181.17 Melem/s 182.33 Melem/s]
+                 change:
+                        time:   [-2.6855% -1.7050% -0.7244%] (p = 0.00 < 0.05)
+                        thrpt:  [+0.7297% +1.7345% +2.7596%]
+                        Change within noise threshold.
+Found 7 outliers among 100 measurements (7.00%)
+  4 (4.00%) low mild
+  2 (2.00%) high mild
+  1 (1.00%) high severe
+
+e2e/filtered_agg/count_eq_filter/1000
+                        time:   [180.86 µs 182.14 µs 183.54 µs]
+                        thrpt:  [5.4485 Melem/s 5.4903 Melem/s 5.5291 Melem/s]
+                 change:
+                        time:   [-0.8221% +0.3231% +1.4998%] (p = 0.58 > 0.05)
+                        thrpt:  [-1.4776% -0.3221% +0.8289%]
+                        No change in performance detected.
+Found 11 outliers among 100 measurements (11.00%)
+  6 (6.00%) low mild
+  3 (3.00%) high mild
+  2 (2.00%) high severe
+e2e/filtered_agg/sum_range_filter/1000
+                        time:   [178.66 µs 179.92 µs 181.36 µs]
+                        thrpt:  [5.5140 Melem/s 5.5580 Melem/s 5.5972 Melem/s]
+                 change:
+                        time:   [-6.9594% -5.7121% -4.5216%] (p = 0.00 < 0.05)
+                        thrpt:  [+4.7358% +6.0582% +7.4800%]
+                        Performance has improved.
+Found 10 outliers among 100 measurements (10.00%)
+  7 (7.00%) high mild
+  3 (3.00%) high severe
+e2e/filtered_agg/count_compound_filter/1000
+                        time:   [180.48 µs 181.76 µs 183.08 µs]
+                        thrpt:  [5.4620 Melem/s 5.5017 Melem/s 5.5407 Melem/s]
+                 change:
+                        time:   [-4.8768% -3.2110% -1.6505%] (p = 0.00 < 0.05)
+                        thrpt:  [+1.6782% +3.3175% +5.1269%]
+                        Performance has improved.
+Found 7 outliers among 100 measurements (7.00%)
+  2 (2.00%) low mild
+  4 (4.00%) high mild
+  1 (1.00%) high severe
+e2e/filtered_agg/count_eq_filter/10000
+                        time:   [1.7478 ms 1.7601 ms 1.7749 ms]
+                        thrpt:  [5.6342 Melem/s 5.6814 Melem/s 5.7216 Melem/s]
+                 change:
+                        time:   [-7.8715% -6.0780% -4.4065%] (p = 0.00 < 0.05)
+                        thrpt:  [+4.6096% +6.4713% +8.5441%]
+                        Performance has improved.
+Found 13 outliers among 100 measurements (13.00%)
+  6 (6.00%) low mild
+  5 (5.00%) high mild
+  2 (2.00%) high severe
+e2e/filtered_agg/sum_range_filter/10000
+                        time:   [1.7541 ms 1.7702 ms 1.7892 ms]
+                        thrpt:  [5.5890 Melem/s 5.6492 Melem/s 5.7010 Melem/s]
+                 change:
+                        time:   [-6.6467% -5.7550% -4.8448%] (p = 0.00 < 0.05)
+                        thrpt:  [+5.0914% +6.1064% +7.1199%]
+                        Performance has improved.
+Found 11 outliers among 100 measurements (11.00%)
+  2 (2.00%) low severe
+  1 (1.00%) low mild
+  1 (1.00%) high mild
+  7 (7.00%) high severe
+e2e/filtered_agg/count_compound_filter/10000
+                        time:   [1.7662 ms 1.7767 ms 1.7880 ms]
+                        thrpt:  [5.5928 Melem/s 5.6283 Melem/s 5.6618 Melem/s]
+                 change:
+                        time:   [-6.7622% -5.7892% -4.8647%] (p = 0.00 < 0.05)
+                        thrpt:  [+5.1134% +6.1449% +7.2526%]
+                        Performance has improved.
+Found 9 outliers among 100 measurements (9.00%)
+  2 (2.00%) low mild
+  5 (5.00%) high mild
+  2 (2.00%) high severe
+
+e2e/group_by/count_by_status/1000
+                        time:   [189.19 µs 190.74 µs 192.21 µs]
+                        thrpt:  [5.2027 Melem/s 5.2428 Melem/s 5.2856 Melem/s]
+                 change:
+                        time:   [-1.7017% -0.7237% +0.3148%] (p = 0.16 > 0.05)
+                        thrpt:  [-0.3139% +0.7290% +1.7311%]
+                        No change in performance detected.
+Found 14 outliers among 100 measurements (14.00%)
+  7 (7.00%) low mild
+  5 (5.00%) high mild
+  2 (2.00%) high severe
+e2e/group_by/sum_by_status/1000
+                        time:   [185.14 µs 186.54 µs 187.94 µs]
+                        thrpt:  [5.3209 Melem/s 5.3609 Melem/s 5.4013 Melem/s]
+                 change:
+                        time:   [-6.5338% -5.3761% -4.2629%] (p = 0.00 < 0.05)
+                        thrpt:  [+4.4528% +5.6816% +6.9905%]
+                        Performance has improved.
+Found 2 outliers among 100 measurements (2.00%)
+  2 (2.00%) high mild
+e2e/group_by/count_by_status/10000
+                        time:   [1.8237 ms 1.8352 ms 1.8481 ms]
+                        thrpt:  [5.4108 Melem/s 5.4489 Melem/s 5.4835 Melem/s]
+                 change:
+                        time:   [-6.7615% -5.6684% -4.6750%] (p = 0.00 < 0.05)
+                        thrpt:  [+4.9042% +6.0091% +7.2518%]
+                        Performance has improved.
+Found 14 outliers among 100 measurements (14.00%)
+  3 (3.00%) low mild
+  3 (3.00%) high mild
+  8 (8.00%) high severe
+e2e/group_by/sum_by_status/10000
+                        time:   [1.8278 ms 1.8396 ms 1.8527 ms]
+                        thrpt:  [5.3976 Melem/s 5.4361 Melem/s 5.4711 Melem/s]
+                 change:
+                        time:   [-5.5752% -4.6845% -3.7759%] (p = 0.00 < 0.05)
+                        thrpt:  [+3.9241% +4.9147% +5.9044%]
+                        Performance has improved.
+Found 7 outliers among 100 measurements (7.00%)
+  1 (1.00%) low mild
+  2 (2.00%) high mild
+  4 (4.00%) high severe
+
+e2e/order_limit/top10_by_amount/1000
+                        time:   [239.84 µs 241.20 µs 242.68 µs]
+                        thrpt:  [4.1207 Melem/s 4.1459 Melem/s 4.1695 Melem/s]
+                 change:
+                        time:   [-6.1235% -5.1847% -4.3981%] (p = 0.00 < 0.05)
+                        thrpt:  [+4.6005% +5.4682% +6.5229%]
+                        Performance has improved.
+Found 7 outliers among 100 measurements (7.00%)
+  1 (1.00%) low severe
+  4 (4.00%) low mild
+  2 (2.00%) high severe
+e2e/order_limit/top10_by_amount/10000
+                        time:   [2.3447 ms 2.3590 ms 2.3742 ms]
+                        thrpt:  [4.2120 Melem/s 4.2390 Melem/s 4.2649 Melem/s]
+                 change:
+                        time:   [-6.9944% -6.1181% -5.2996%] (p = 0.00 < 0.05)
+                        thrpt:  [+5.5961% +6.5168% +7.5204%]
+                        Performance has improved.
+Found 7 outliers among 100 measurements (7.00%)
+  3 (3.00%) low mild
+  2 (2.00%) high mild
+  2 (2.00%) high severe
+
+e2e/aqp/approx_count_distinct_user/1000
+                        time:   [188.84 µs 189.91 µs 190.93 µs]
+                        thrpt:  [5.2376 Melem/s 5.2656 Melem/s 5.2954 Melem/s]
+                 change:
+                        time:   [-4.5572% -3.7622% -2.9505%] (p = 0.00 < 0.05)
+                        thrpt:  [+3.0402% +3.9093% +4.7748%]
+                        Performance has improved.
+Found 3 outliers among 100 measurements (3.00%)
+  3 (3.00%) low mild
+e2e/aqp/approx_p99_amount/1000
+                        time:   [181.20 µs 182.58 µs 184.27 µs]
+                        thrpt:  [5.4268 Melem/s 5.4769 Melem/s 5.5187 Melem/s]
+                 change:
+                        time:   [-3.6616% -2.6194% -1.4902%] (p = 0.00 < 0.05)
+                        thrpt:  [+1.5128% +2.6899% +3.8008%]
+                        Performance has improved.
+Found 10 outliers among 100 measurements (10.00%)
+  3 (3.00%) low mild
+  3 (3.00%) high mild
+  4 (4.00%) high severe
+e2e/aqp/approx_count_distinct_user/10000
+                        time:   [1.8523 ms 1.8707 ms 1.8949 ms]
+                        thrpt:  [5.2772 Melem/s 5.3455 Melem/s 5.3988 Melem/s]
+                 change:
+                        time:   [-7.3965% -6.0237% -4.6245%] (p = 0.00 < 0.05)
+                        thrpt:  [+4.8487% +6.4098% +7.9872%]
+                        Performance has improved.
+Found 10 outliers among 100 measurements (10.00%)
+  1 (1.00%) low mild
+  6 (6.00%) high mild
+  3 (3.00%) high severe
+e2e/aqp/approx_p99_amount/10000
+                        time:   [1.8687 ms 1.9207 ms 1.9961 ms]
+                        thrpt:  [5.0098 Melem/s 5.2065 Melem/s 5.3512 Melem/s]
+                 change:
+                        time:   [-12.641% -8.0668% -3.9127%] (p = 0.00 < 0.05)
+                        thrpt:  [+4.0721% +8.7746% +14.471%]
+                        Performance has improved.
+Found 13 outliers among 100 measurements (13.00%)
+  2 (2.00%) low mild
+  3 (3.00%) high mild
+  8 (8.00%) high severe
+
+

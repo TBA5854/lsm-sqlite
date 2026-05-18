@@ -1,0 +1,226 @@
+e2e/full_scan/count_star/1000
+                        time:   [940.95 ns 961.77 ns 987.51 ns]
+                        time:   [+15.905% +17.489% +18.998%] (p = 0.00 < 0.05)
+e2e/full_scan/sum_amount/1000
+                        time:   [3.0545 µs 3.0937 µs 3.1393 µs]
+                        time:   [+7.0822% +8.4965% +9.7549%] (p = 0.00 < 0.05)
+e2e/full_scan/avg_level/1000
+                        time:   [3.1483 µs 3.2146 µs 3.2908 µs]
+                        time:   [+12.543% +14.173% +15.823%] (p = 0.00 < 0.05)
+e2e/full_scan/min_max_amount/1000
+                        time:   [2.1283 µs 2.1616 µs 2.2033 µs]
+                        time:   [+2.8327% +4.5986% +6.9110%] (p = 0.00 < 0.05)
+e2e/full_scan/count_star/10000
+                        time:   [977.67 ns 994.03 ns 1.0103 µs]
+                        time:   [+21.083% +30.043% +39.198%] (p = 0.00 < 0.05)
+e2e/full_scan/sum_amount/10000
+                        time:   [11.956 µs 12.216 µs 12.561 µs]
+                        time:   [+1.2232% +4.8000% +8.7793%] (p = 0.01 < 0.05)
+e2e/full_scan/avg_level/10000
+                        time:   [11.637 µs 12.455 µs 13.581 µs]
+                        time:   [-9.0567% -3.8828% +1.3751%] (p = 0.17 > 0.05)
+e2e/full_scan/min_max_amount/10000
+                        time:   [4.5670 µs 4.8580 µs 5.2285 µs]
+                        time:   [-7.8128% -0.7223% +7.1428%] (p = 0.85 > 0.05)
+e2e/full_scan/count_star/100000
+                        time:   [1.2448 µs 1.2814 µs 1.3255 µs]
+                        time:   [+4.4522% +11.322% +18.266%] (p = 0.00 < 0.05)
+e2e/full_scan/sum_amount/100000
+                        time:   [145.28 µs 147.20 µs 149.42 µs]
+                        time:   [-5.3818% -3.6079% -1.9554%] (p = 0.00 < 0.05)
+e2e/full_scan/avg_level/100000
+                        time:   [142.97 µs 144.96 µs 147.07 µs]
+                        time:   [-1.1044% +0.1185% +1.2870%] (p = 0.85 > 0.05)
+e2e/full_scan/min_max_amount/100000
+                        time:   [30.751 µs 31.689 µs 32.842 µs]
+                        time:   [+0.2864% +9.3245% +19.612%] (p = 0.05 < 0.05)
+e2e/filtered_agg/count_eq_filter/1000
+                        time:   [4.6931 µs 4.8474 µs 5.0300 µs]
+                        time:   [+25.862% +34.911% +45.635%] (p = 0.00 < 0.05)
+e2e/filtered_agg/sum_range_filter/1000
+                        time:   [6.5350 µs 6.8029 µs 7.1374 µs]
+                        time:   [+11.577% +16.278% +22.044%] (p = 0.00 < 0.05)
+e2e/filtered_agg/count_compound_filter/1000
+                        time:   [8.2936 µs 8.6938 µs 9.1793 µs]
+                        time:   [+5.3257% +10.884% +17.004%] (p = 0.00 < 0.05)
+e2e/filtered_agg/avg_high_card_filter/1000
+                        time:   [8.3448 µs 8.7159 µs 9.1680 µs]
+                        time:   [+17.432% +21.777% +28.204%] (p = 0.00 < 0.05)
+e2e/filtered_agg/sum_not_eq/1000
+                        time:   [7.2373 µs 7.7730 µs 8.4556 µs]
+                        time:   [+15.811% +19.432% +24.773%] (p = 0.00 < 0.05)
+e2e/filtered_agg/count_eq_filter/10000
+                        time:   [18.692 µs 20.204 µs 22.116 µs]
+                        time:   [-0.8140% +4.1742% +10.549%] (p = 0.17 > 0.05)
+e2e/filtered_agg/sum_range_filter/10000
+                        time:   [30.540 µs 30.735 µs 30.965 µs]
+                        time:   [-0.3626% +0.5242% +1.4040%] (p = 0.25 > 0.05)
+e2e/filtered_agg/count_compound_filter/10000
+                        time:   [43.049 µs 43.268 µs 43.525 µs]
+                        time:   [-4.4124% -3.1866% -2.1624%] (p = 0.00 < 0.05)
+e2e/filtered_agg/avg_high_card_filter/10000
+                        time:   [19.667 µs 19.806 µs 19.950 µs]
+                        time:   [-2.4051% -1.6567% -0.8460%] (p = 0.00 < 0.05)
+e2e/filtered_agg/sum_not_eq/10000
+                        time:   [34.665 µs 34.937 µs 35.265 µs]
+                        time:   [-0.5760% +0.4625% +1.4341%] (p = 0.38 > 0.05)
+e2e/group_by/count_by_status/1000
+                        time:   [10.631 µs 10.693 µs 10.755 µs]
+                        time:   [-0.7304% +0.0384% +0.8086%] (p = 0.92 > 0.05)
+e2e/group_by/sum_by_status/1000
+                        time:   [11.539 µs 11.579 µs 11.621 µs]
+                        time:   [-5.1544% -4.6554% -4.1998%] (p = 0.00 < 0.05)
+e2e/group_by/count_by_status_country/1000
+                        time:   [154.78 µs 155.39 µs 156.06 µs]
+                        time:   [-0.8198% -0.1925% +0.4031%] (p = 0.55 > 0.05)
+e2e/group_by/avg_by_2cols/1000
+                        time:   [152.94 µs 154.65 µs 156.63 µs]
+                        time:   [-2.6560% -1.9340% -1.2058%] (p = 0.00 < 0.05)
+e2e/group_by/group_filter_sum/1000
+                        time:   [9.3373 µs 9.4388 µs 9.5461 µs]
+                        time:   [-8.8463% -6.3055% -3.6756%] (p = 0.00 < 0.05)
+e2e/group_by/count_by_status/10000
+                        time:   [87.686 µs 88.507 µs 89.424 µs]
+                        time:   [-37.003% -31.970% -26.540%] (p = 0.00 < 0.05)
+e2e/group_by/sum_by_status/10000
+                        time:   [96.824 µs 98.511 µs 100.61 µs]
+                        time:   [-2.2163% -0.8998% +0.4053%] (p = 0.19 > 0.05)
+e2e/group_by/count_by_status_country/10000
+                        time:   [518.09 µs 521.27 µs 524.75 µs]
+                        time:   [-2.6363% -1.9047% -1.2297%] (p = 0.00 < 0.05)
+e2e/group_by/avg_by_2cols/10000
+                        time:   [538.41 µs 540.79 µs 543.07 µs]
+                        time:   [-0.6260% +0.2135% +1.0848%] (p = 0.63 > 0.05)
+e2e/group_by/group_filter_sum/10000
+                        time:   [59.306 µs 59.764 µs 60.277 µs]
+                        time:   [-32.381% -25.735% -18.465%] (p = 0.00 < 0.05)
+e2e/order_limit/top10_by_amount/1000
+                        time:   [17.605 µs 17.731 µs 17.855 µs]
+                        time:   [-12.334% -11.161% -10.103%] (p = 0.00 < 0.05)
+e2e/order_limit/top10_by_amount/10000
+                        time:   [52.669 µs 53.251 µs 53.981 µs]
+                        time:   [-8.9530% -7.6636% -6.3628%] (p = 0.00 < 0.05)
+e2e/aqp/approx_count_distinct_user/1000
+                        time:   [19.273 µs 19.455 µs 19.655 µs]
+                        time:   [-7.1863% -6.3553% -5.4789%] (p = 0.00 < 0.05)
+e2e/aqp/approx_p99_amount/1000
+                        time:   [10.336 µs 10.423 µs 10.514 µs]
+                        time:   [-0.7854% +0.2020% +1.2027%] (p = 0.69 > 0.05)
+e2e/aqp/approx_count_distinct_user/10000
+                        time:   [135.11 µs 135.95 µs 136.84 µs]
+                        time:   [-7.3556% -6.4661% -5.5771%] (p = 0.00 < 0.05)
+e2e/aqp/approx_p99_amount/10000
+                        time:   [149.02 µs 149.96 µs 151.16 µs]
+                        time:   [-11.309% -7.3014% -3.8743%] (p = 0.00 < 0.05)
+e2e/parse_plan/5_complex_queries_empty_table
+                        time:   [13.742 µs 13.815 µs 13.891 µs]
+e2e/topn/top10_desc/1000
+                        time:   [17.801 µs 17.962 µs 18.192 µs]
+                        time:   [-14.551% -10.983% -7.5421%] (p = 0.00 < 0.05)
+e2e/topn/top100_desc/1000
+                        time:   [32.918 µs 33.190 µs 33.529 µs]
+                        time:   [-27.447% -22.111% -16.873%] (p = 0.00 < 0.05)
+e2e/topn/top10_asc/1000 time:   [6.7078 µs 6.7799 µs 6.8580 µs]
+                        time:   [-12.252% -11.396% -10.488%] (p = 0.00 < 0.05)
+e2e/topn/top10_multi_key/1000
+                        time:   [11.776 µs 11.828 µs 11.890 µs]
+                        time:   [-16.497% -12.422% -8.5854%] (p = 0.00 < 0.05)
+e2e/topn/top5_with_offset/1000
+                        time:   [18.754 µs 18.837 µs 18.923 µs]
+                        time:   [-18.069% -13.919% -9.9789%] (p = 0.00 < 0.05)
+e2e/topn/top10_desc/10000
+                        time:   [53.942 µs 54.145 µs 54.431 µs]
+                        time:   [-14.834% -10.329% -6.2631%] (p = 0.00 < 0.05)
+e2e/topn/top100_desc/10000
+                        time:   [82.557 µs 83.042 µs 83.552 µs]
+                        time:   [-18.962% -14.674% -10.679%] (p = 0.00 < 0.05)
+e2e/topn/top10_asc/10000
+                        time:   [33.685 µs 33.889 µs 34.139 µs]
+                        time:   [-1.4049% -0.5155% +0.4646%] (p = 0.29 > 0.05)
+e2e/topn/top10_multi_key/10000
+                        time:   [49.681 µs 49.968 µs 50.275 µs]
+                        time:   [+1.9227% +3.2056% +4.8009%] (p = 0.00 < 0.05)
+e2e/topn/top5_with_offset/10000
+                        time:   [55.677 µs 56.200 µs 56.955 µs]
+                        time:   [-1.7210% -0.9286% -0.0097%] (p = 0.03 < 0.05)
+e2e/multi_agg/5_aggs/1000
+                        time:   [7.1957 µs 7.2642 µs 7.3479 µs]
+                        time:   [-4.7265% -3.3217% -1.3490%] (p = 0.00 < 0.05)
+e2e/multi_agg/count_sum_by_status/1000
+                        time:   [13.854 µs 13.966 µs 14.075 µs]
+                        time:   [-9.2034% -7.6521% -6.2510%] (p = 0.00 < 0.05)
+e2e/multi_agg/stddev_variance/1000
+                        time:   [16.022 µs 16.112 µs 16.221 µs]
+                        time:   [-8.1094% -7.2385% -6.3657%] (p = 0.00 < 0.05)
+e2e/multi_agg/approx_cd_p99/1000
+                        time:   [27.071 µs 27.242 µs 27.436 µs]
+                        time:   [-4.9140% -3.5086% -1.8535%] (p = 0.00 < 0.05)
+e2e/multi_agg/5_aggs/10000
+                        time:   [31.261 µs 31.314 µs 31.375 µs]
+                        time:   [-3.4555% -2.0681% -1.0039%] (p = 0.00 < 0.05)
+e2e/multi_agg/count_sum_by_status/10000
+                        time:   [95.771 µs 96.364 µs 97.057 µs]
+                        time:   [-3.1890% -2.3071% -1.4719%] (p = 0.00 < 0.05)
+e2e/multi_agg/stddev_variance/10000
+                        time:   [134.35 µs 135.30 µs 136.18 µs]
+                        time:   [-3.2149% -2.2580% -1.3231%] (p = 0.00 < 0.05)
+e2e/multi_agg/approx_cd_p99/10000
+                        time:   [273.08 µs 274.41 µs 275.89 µs]
+                        time:   [-7.6696% -5.3515% -3.2559%] (p = 0.00 < 0.05)
+e2e/window/row_number/1000
+                        time:   [1.5205 µs 1.5378 µs 1.5577 µs]
+                        time:   [+0.3244% +1.2458% +2.2380%] (p = 0.01 < 0.05)
+e2e/window/rank_by_partition/1000
+                        time:   [1.8094 µs 1.8302 µs 1.8543 µs]
+                        time:   [-46.431% -37.581% -27.706%] (p = 0.00 < 0.05)
+e2e/window/row_number/10000
+                        time:   [1.4819 µs 1.4929 µs 1.5046 µs]
+                        time:   [-41.474% -37.591% -33.205%] (p = 0.00 < 0.05)
+e2e/window/rank_by_partition/10000
+                        time:   [1.8075 µs 1.8203 µs 1.8329 µs]
+                        time:   [-20.344% -17.244% -14.434%] (p = 0.00 < 0.05)
+e2e/scalar/abs_filter/1000
+                        time:   [1.6626 µs 1.6763 µs 1.6908 µs]
+                        time:   [-17.407% -13.699% -10.339%] (p = 0.00 < 0.05)
+e2e/scalar/sum_positive/1000
+                        time:   [7.0395 µs 7.1026 µs 7.1686 µs]
+                        time:   [-19.916% -15.208% -10.835%] (p = 0.00 < 0.05)
+e2e/scalar/count_not_eq/1000
+                        time:   [8.2373 µs 8.2948 µs 8.3505 µs]
+                        time:   [-21.121% -16.869% -12.833%] (p = 0.00 < 0.05)
+e2e/scalar/abs_filter/10000
+                        time:   [1.6273 µs 1.6368 µs 1.6481 µs]
+                        time:   [-25.542% -20.942% -16.347%] (p = 0.00 < 0.05)
+e2e/scalar/sum_positive/10000
+                        time:   [42.211 µs 42.557 µs 42.898 µs]
+                        time:   [-7.4629% -5.1103% -3.2390%] (p = 0.00 < 0.05)
+e2e/scalar/count_not_eq/10000
+                        time:   [51.445 µs 52.048 µs 52.743 µs]
+                        time:   [-15.155% -12.732% -10.530%] (p = 0.00 < 0.05)
+e2e/group_order_limit/top3_groups_by_sum/1000
+                        time:   [13.218 µs 13.304 µs 13.390 µs]
+                        time:   [-16.733% -15.297% -13.893%] (p = 0.00 < 0.05)
+e2e/group_order_limit/top5_filtered_groups/1000
+                        time:   [12.417 µs 12.490 µs 12.561 µs]
+                        time:   [-20.852% -15.277% -9.7453%] (p = 0.00 < 0.05)
+e2e/group_order_limit/top3_groups_by_sum/10000
+                        time:   [102.40 µs 103.24 µs 104.21 µs]
+                        time:   [-13.521% -8.8926% -4.6238%] (p = 0.00 < 0.05)
+e2e/group_order_limit/top5_filtered_groups/10000
+                        time:   [79.390 µs 79.671 µs 80.030 µs]
+                        time:   [-22.070% -17.546% -13.283%] (p = 0.00 < 0.05)
+e2e/scale/sum_100k      time:   [135.61 µs 136.40 µs 137.29 µs]
+                        time:   [-11.636% -10.458% -9.3046%] (p = 0.00 < 0.05)
+e2e/scale/group_by_3_100k
+                        time:   [971.01 µs 977.03 µs 983.49 µs]
+                        time:   [-23.916% -18.537% -13.255%] (p = 0.00 < 0.05)
+e2e/scale/count_filter_100k
+                        time:   [229.85 µs 230.91 µs 232.03 µs]
+                        time:   [-8.9919% -7.7263% -6.5831%] (p = 0.00 < 0.05)
+e2e/scale/top10_100k    time:   [468.53 µs 473.68 µs 481.11 µs]
+                        time:   [-11.118% -9.5350% -7.8981%] (p = 0.00 < 0.05)
+e2e/scale/approx_cd_100k
+                        time:   [1.3678 ms 1.3765 ms 1.3862 ms]
+                        time:   [-31.226% -24.648% -17.852%] (p = 0.00 < 0.05)
+e2e/scale/5aggs_100k    time:   [351.41 µs 353.85 µs 356.95 µs]
+                        time:   [-10.552% -9.4374% -8.3546%] (p = 0.00 < 0.05)

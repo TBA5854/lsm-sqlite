@@ -1,336 +1,330 @@
-use lsm::*;
+use lsm::database::{Database, ExecResult};
+use lsm::storage::buffer::BufferManager;
+use lsm::storage::page::PageAllocator;
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 use std::time::Instant;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = match Config::load_from_file("config.toml") {
-        Ok(c) => c,
-        Err(e) => panic!("Failed to load config.toml: {:?}", e)
+const BANNER: &str = r#"
+  TiBeAtDB — embedded OLAP database
+  Type .help for commands, .quit to exit
+"#;
+
+fn open_database(path: &str) -> Database {
+    let page_size = 4096u32;
+    let page_count = 65536u64; // 256 MB
+
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(path)
+        .unwrap_or_else(|e| {
+            eprintln!("Cannot open '{}': {}", path, e);
+            std::process::exit(1);
+        });
+
+    file.set_len(page_count * page_size as u64).unwrap_or_else(|e| {
+        eprintln!("Cannot set file size: {}", e);
+        std::process::exit(1);
+    });
+
+    let mut alloc = PageAllocator::new(file, page_size, page_count);
+    alloc.initialize_free_list(&[0, 1, 2]);
+    let bm = BufferManager::new(alloc, 64 * 1024 * 1024);
+    Database::new(bm)
+}
+
+fn print_help() {
+    println!(
+        "\
+.help          — show this message
+.tables        — list all tables
+.schema <tbl>  — show CREATE TABLE for a table
+.timer on|off  — toggle query timing
+.mode table|csv|json  — set output format
+.quit / .exit  — exit the REPL"
+    );
+}
+
+fn format_table(columns: &[String], rows: &[Vec<lsm::types::Value>]) -> String {
+    use lsm::types::Value;
+    if rows.is_empty() {
+        return format!("(0 rows)\n");
+    }
+    let val_str = |v: &Value| match v {
+        Value::Int(n) => n.to_string(),
+        Value::Float(f) => format!("{:.6}", f),
+        Value::String(s) | Value::Json(s) => s.clone(),
+        Value::Array(a) => format!("{:?}", a),
+        Value::Null => "NULL".to_string(),
     };
-    let config = std::sync::Arc::new(config);
 
-    // Initialize Storage
-    let storage = std::sync::Arc::new(crate::storage::manager::StorageManager::new(config.clone(), "data".to_string()));
-
-    // Start background compaction
-    crate::storage::compaction::scheduler::CompactionScheduler::start_background_thread(storage.clone());
-
-    println!("AQE Prototype - Phase 3 (Columnar Segments)");
-    println!("------------------------------------");
-    println!("Config: Accuracy Target={}, k={}, Seed={}", config.accuracy_target, config.k, config.seed);
-
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() < 2 {
-        println!("Available commands:");
-        println!("  gen <num> [csv_path] - (Deprecated) Generate data in Rust");
-        println!("  load <csv_path>      - Load data from CSV and flush to SSTables");
-        println!("  query <sql>           - Run approximate query");
-        println!("  compact              - Manual compaction");
-        println!("  verify               - CRC check");
-        println!("No arguments provided. Starting interactive REPL...");
-        return Ok(repl::start_repl(config.clone(), storage.clone())?);
-    }
-    let command = &args[1];
-
-    if command == "verify" {
-        println!("Verifying all SSTables for CRC integrity...");
-        for i in 0..10 {
-            let path = format!("data/sstable_{}.aqe", i);
-            if !std::path::Path::new(&path).exists() { continue; }
-            let reader = storage::sstable::reader::SSTableReader::new(&path);
-            match reader.get_metadata() {
-                Ok(meta) => println!("  {}: OK ({} rows, ts: {} - {}, v: {})", 
-                    path, meta.row_count, meta.min_ts, meta.max_ts, meta.schema_version),
-                Err(e) => println!("  {}: FAILED: {:?}", path, e),
+    let mut widths: Vec<usize> = columns.iter().map(|c| c.len()).collect();
+    for row in rows {
+        for (i, v) in row.iter().enumerate() {
+            if i < widths.len() {
+                widths[i] = widths[i].max(val_str(v).len());
             }
         }
-        return Ok(());
-    } else if command == "compact" {
-        println!("Triggering manual compaction...");
-        let start = Instant::now();
-        match storage::compaction::scheduler::CompactionScheduler::compact_now(&storage) {
-            Ok(tasks) => println!("Compaction finished: {} segments created in {:?}", tasks, start.elapsed()),
-            Err(e) => println!("Compaction failed: {:?}", e),
-        }
-        return Ok(());
-    } else if command == "resplit" {
-        let seg_path = args.get(2).expect("Missing segment path");
-        println!("Resplitting segment: {}...", seg_path);
-        let start = Instant::now();
-        
-        let reader = storage::columnar::reader::ColumnarReader::new(seg_path.into(), 0)?;
-        let rows = reader.read_all_rows(&config)?;
-        println!("Loaded {} rows in {:?}", rows.len(), start.elapsed());
-        
-        // Use ColumnarWriter directly to split
-        let mut segment_idx = 0;
-        let mut row_idx = 0;
-        let max_rows = config.max_segment_rows as usize;
-        
-        while row_idx < rows.len() {
-            let end_idx = (row_idx + max_rows).min(rows.len());
-            let chunk = &rows[row_idx..end_idx];
-            
-            let parent = std::path::Path::new(seg_path).parent().unwrap();
-            let base_name = std::path::Path::new(seg_path).file_name().unwrap().to_str().unwrap();
-            let new_seg_name = if segment_idx == 0 {
-                format!("{}_split_{:03}", base_name, segment_idx)
+    }
+
+    let sep: String = widths.iter().map(|&w| "-".repeat(w + 2)).collect::<Vec<_>>().join("+");
+    let sep = format!("+{}+", sep);
+
+    let header = columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!(" {:width$} ", c, width = widths[i]))
+        .collect::<Vec<_>>()
+        .join("|");
+    let header = format!("|{}|", header);
+
+    let mut out = String::new();
+    out.push_str(&sep);
+    out.push('\n');
+    out.push_str(&header);
+    out.push('\n');
+    out.push_str(&sep);
+    out.push('\n');
+    for row in rows {
+        let line = row
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let w = widths.get(i).copied().unwrap_or(0);
+                format!(" {:width$} ", val_str(v), width = w)
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        out.push_str(&format!("|{}|\n", line));
+    }
+    out.push_str(&sep);
+    out.push('\n');
+    out
+}
+
+fn format_csv(columns: &[String], rows: &[Vec<lsm::types::Value>]) -> String {
+    use lsm::types::Value;
+    let val_str = |v: &Value| match v {
+        Value::Int(n) => n.to_string(),
+        Value::Float(f) => format!("{:.6}", f),
+        Value::String(s) | Value::Json(s) => {
+            if s.contains(',') || s.contains('"') || s.contains('\n') {
+                format!("\"{}\"", s.replace('"', "\"\""))
             } else {
-                format!("{}_split_{:03}", base_name, segment_idx)
-            };
-            let new_seg_path = parent.join(new_seg_name);
-            
-            println!("Writing segment {} ({} rows)...", new_seg_path.display(), chunk.len());
-            storage::columnar::writer::ColumnarWriter::write_segment(&new_seg_path, chunk, &config, 0.01)?;
-            segment_idx += 1;
-            row_idx = end_idx;
+                s.clone()
+            }
         }
-        
-        println!("Resplit finished: {} segments created in {:?}", segment_idx, start.elapsed());
-        println!("NOTE: Please manually register these segments or restart the engine.");
-        return Ok(());
+        Value::Array(a) => format!("{:?}", a),
+        Value::Null => String::new(),
+    };
+    let mut out = columns.join(",");
+    out.push('\n');
+    for row in rows {
+        let line: Vec<String> = row.iter().map(val_str).collect();
+        out.push_str(&line.join(","));
+        out.push('\n');
     }
+    out
+}
 
-    if command == "gen" {
-        let num_rows: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(100_000);
-        let csv_dump_path = args.get(3).map(|s| s.as_str());
-        
-        println!("Generating {} synthetic rows (Deprecated)...", num_rows);
-        let start_gen = Instant::now();
-        let (rows, gen_profile) = generate_dataset(num_rows, &config, csv_dump_path);
-        let duration_gen = start_gen.elapsed();
-        
-        println!("Flushing rows to SSTables...");
-        let start_flush = Instant::now();
-        let chunk_size = (rows.len() / 10).max(1);
-        for i in 0..10 {
-            let start = i * chunk_size;
-            let end = if i == 9 { rows.len() } else { (i + 1) * chunk_size };
-            if start >= rows.len() { break; }
-            let chunk = &rows[start..end];
-            let path = format!("data/sstable_{}.aqe", i);
-            crate::storage::sstable::writer::SSTableWriter::write_sstable_to_file(&path, chunk, &config)?;
-            storage.register_sstable(path);
+fn format_json(columns: &[String], rows: &[Vec<lsm::types::Value>]) -> String {
+    use lsm::types::Value;
+    let mut out = String::from("[\n");
+    for (ri, row) in rows.iter().enumerate() {
+        out.push_str("  {");
+        for (i, (col, val)) in columns.iter().zip(row.iter()).enumerate() {
+            let val_json = match val {
+                Value::Int(n) => n.to_string(),
+                Value::Float(f) => format!("{:.6}", f),
+                Value::String(s) | Value::Json(s) => format!("\"{}\"", s.replace('"', "\\\"")),
+                Value::Array(a) => format!("{:?}", a),
+                Value::Null => "null".to_string(),
+            };
+            out.push_str(&format!("\"{}\":{}", col, val_json));
+            if i + 1 < columns.len() {
+                out.push(',');
+            }
         }
-        let duration_flush = start_flush.elapsed();
-        
-        println!("--- Generation Profile ---");
-        println!("  Random Gen:       {:>8.2}ms", gen_profile.random_gen_ms);
-        println!("  Allocation/Misc:  {:>8.2}ms", gen_profile.allocation_ms);
-        println!("  Total Gen:        {:>8.2}ms", duration_gen.as_secs_f64() * 1000.0);
-        println!();
-        println!("  Total Flush:      {:>8.2}ms", duration_flush.as_secs_f64() * 1000.0);
-        println!("----------------------------");
-        return Ok(());
-    } else if command == "load" {
-        let csv_path = args.get(2).ok_or_else(|| QueryError::StorageError(StorageError::InvalidFormat("Missing CSV path".to_string())))?;
-        println!("Loading data from {}...", csv_path);
-        
-        let start_load = Instant::now();
-        let rows = crate::storage::csv_loader::CsvLoader::load_csv(csv_path, &config).map_err(QueryError::StorageError)?;
-        let load_ms = start_load.elapsed().as_secs_f64() * 1000.0;
-        println!("Loaded {} rows from CSV in {:.2}ms", rows.len(), load_ms);
-        
-        println!("Flushing rows to SSTables...");
-        let start_flush = Instant::now();
-        let num_chunks = 10;
-        let chunk_size = (rows.len() / num_chunks).max(1);
-        for i in 0..num_chunks {
-            let start = i * chunk_size;
-            let end = if i == num_chunks - 1 { rows.len() } else { (i + 1) * chunk_size };
-            if start >= rows.len() { break; }
-            let chunk = &rows[start..end];
-            let path = format!("data/load_{}.aqe", i);
-            crate::storage::sstable::writer::SSTableWriter::write_sstable_to_file(&path, chunk, &config)?;
-            storage.register_sstable(path);
+        out.push('}');
+        if ri + 1 < rows.len() {
+            out.push(',');
         }
-        let flush_ms = start_flush.elapsed().as_secs_f64() * 1000.0;
-        println!("Flush successful in {:.2}ms", flush_ms);
-        return Ok(());
-    } else if command == "query" {
-        let sql = args.get(2).expect("Missing SQL string");
-        let plan = query::parser::Parser::parse(sql)?;
-        let execution_path = query::planner::QueryPlanner::plan(&plan, &storage);
-        println!("[DEBUG] Chosen execution path: {:?}", execution_path);
-        
-        let start = Instant::now();
-        
-        // 1. Scan MemTable (Exact)
-        let mem_rows = storage.scan_memtable(&plan);
-        let mem_count = mem_rows.len() as u64;
-        let mut mem_sum = 0.0;
-        for row in &mem_rows {
-             match &plan.aggregation {
-                 query::ast::Aggregation::Sum(col) | query::ast::Aggregation::Avg(col) => {
-                     if let Some(crate::types::Value::Int(i)) = crate::types::get_value(row, col, &config) {
-                         mem_sum += i as f64;
-                     }
-                 }
-                 _ => {}
-             }
+        out.push('\n');
+    }
+    out.push_str("]\n");
+    out
+}
+
+enum OutputMode {
+    Table,
+    Csv,
+    Json,
+}
+
+fn run_repl(db: &mut Database) {
+    println!("{}", BANNER);
+    let stdin = io::stdin();
+    let mut timer = false;
+    let mut mode = OutputMode::Table;
+
+    print!("tba> ");
+    io::stdout().flush().unwrap();
+
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l.trim().to_string(),
+            Err(_) => break,
+        };
+
+        if line.is_empty() {
+            print!("tba> ");
+            io::stdout().flush().unwrap();
+            continue;
         }
 
-        // 2. Scan Disk Layers
-        let mem_keys = storage.get_memtable_keys();
-        let mask = Some(&mem_keys);
-
-        let skip_dedup = storage.all_sources_compacted();
-        let disc_result = match execution_path {
-            query::planner::ExecutionPath::FastPath { segments, column, aggregation } => {
-                let mut total_count = 0;
-                let mut total_sum = 0.0;
-                    let warnings = vec!["Fast-path: Using pre-computed metadata".to_string()];
-                
-                for path in segments {
-                    if let Ok(reader) = storage::columnar::reader::ColumnarReader::new(path.into(), 0) {
-                        total_count += reader.metadata.row_count;
-                        if let Some(col_name) = &column {
-                            if let Some(col_meta) = reader.metadata.columns.get(col_name) {
-                                total_sum += col_meta.sum;
-                            }
-                        }
-                    }
+        if line.starts_with('.') {
+            let parts: Vec<&str> = line[1..].splitn(2, ' ').collect();
+            match parts[0] {
+                "quit" | "exit" => {
+                    println!("Bye.");
+                    break;
                 }
-
-                let final_val = match aggregation {
-                    query::ast::Aggregation::Count => crate::types::AggregateValue::Scalar(total_count as f64),
-                    query::ast::Aggregation::Sum(_) => crate::types::AggregateValue::Scalar(total_sum),
-                    query::ast::Aggregation::Avg(_) => if total_count > 0 { crate::types::AggregateValue::Scalar(total_sum / total_count as f64) } else { crate::types::AggregateValue::Empty },
-                };
-
-                Ok(crate::types::QueryResult {
-                    value: final_val,
-                    confidence: crate::types::ConfidenceFlag::Exact,
-                    warnings,
-                    storage_path: crate::types::StoragePath::Columnar,
-                    rows_scanned: 0, // Metadata only
-                    sampling_rate: 1.0,
-                    estimated_variance: 0.0,
-                    profile: crate::types::QueryProfile::default(),
-                })
-            }
-            query::planner::ExecutionPath::Row { sstables } => {
-                let pipeline = query::executor::pipeline::Pipeline::new(sstables);
-                pipeline.execute(&plan, &config, mask, skip_dedup)
-            }
-            query::planner::ExecutionPath::Columnar { segments, columns_needed } => {
-                println!("[DEBUG] Path: Columnar ({} segments)", segments.len());
-                let pipeline = query::executor::col_pipeline::ColumnarPipeline::new(segments);
-                pipeline.execute(&plan, &columns_needed, &config, mask, skip_dedup)
-            }
-            query::planner::ExecutionPath::Mixed { sstables, segments, columns_needed } => {
-                println!("[DEBUG] Path: Mixed ({} ssts, {} segments)", sstables.len(), segments.len());
-                let row_pipeline = query::executor::pipeline::Pipeline::new(sstables);
-                let col_pipeline = query::executor::col_pipeline::ColumnarPipeline::new(segments);
-                
-                let res_row = row_pipeline.execute(&plan, &config, mask, skip_dedup)?;
-                let res_col = col_pipeline.execute(&plan, &columns_needed, &config, mask, skip_dedup)?;
-                
-                // Merge results
-                let merged_value = match (&res_row.value, &res_col.value) {
-                    (AggregateValue::Scalar(s1), AggregateValue::Scalar(s2)) => {
-                        match &plan.aggregation {
-                            query::ast::Aggregation::Avg(_) => {
-                                let total_scanned = res_row.rows_scanned + res_col.rows_scanned;
-                                if total_scanned > 0 {
-                                    AggregateValue::Scalar((s1 * res_row.rows_scanned as f64 + s2 * res_col.rows_scanned as f64) / total_scanned as f64)
-                                } else {
-                                    AggregateValue::Empty
+                "help" => print_help(),
+                "tables" => {
+                    match db.execute_sql("SELECT name FROM sys.tables ORDER BY name") {
+                        Ok(ExecResult::Query(qr)) => {
+                            for row in &qr.rows {
+                                if let Some(lsm::types::Value::String(s)) = row.first() {
+                                    println!("{}", s);
                                 }
                             }
-                            _ => AggregateValue::Scalar(s1 + s2),
+                        }
+                        _ => {
+                            for name in db.list_tables() {
+                                println!("{}", name);
+                            }
                         }
                     }
-                    (AggregateValue::Scalar(s), AggregateValue::Empty) | (AggregateValue::Empty, AggregateValue::Scalar(s)) => {
-                        AggregateValue::Scalar(*s)
+                }
+                "schema" => {
+                    let tbl = parts.get(1).copied().unwrap_or("").trim();
+                    if tbl.is_empty() {
+                        println!("Usage: .schema <table_name>");
+                    } else {
+                        match db.show_schema(tbl) {
+                            Some(ddl) => println!("{}", ddl),
+                            None => println!("Table '{}' not found.", tbl),
+                        }
                     }
-                    (AggregateValue::Empty, AggregateValue::Empty) => AggregateValue::Empty,
-                    _ => res_row.value.clone(), // Fallback for Groups (TODO: implement group merge)
-                };
-
-                let merged_confidence = if res_row.confidence == crate::types::ConfidenceFlag::Low || res_col.confidence == crate::types::ConfidenceFlag::Low {
-                    crate::types::ConfidenceFlag::Low
-                } else if res_row.confidence == crate::types::ConfidenceFlag::Exact && res_col.confidence == crate::types::ConfidenceFlag::Exact {
-                    crate::types::ConfidenceFlag::Exact
-                } else {
-                    crate::types::ConfidenceFlag::High
-                };
-
-                Ok(QueryResult {
-                    value: merged_value,
-                    confidence: merged_confidence,
-                    warnings: [res_row.warnings, res_col.warnings].concat(),
-                    storage_path: crate::types::StoragePath::Mixed,
-                    rows_scanned: res_row.rows_scanned + res_col.rows_scanned,
-                    sampling_rate: (res_row.sampling_rate + res_col.sampling_rate) / 2.0, // Avg sampling rate
-                    estimated_variance: 0.0,
-                    profile: res_row.profile, // Just take one for now
-                })
-            }
-        }?;
-
-        // 3. Robust Merge (LSM Read Path)
-        let result = if mem_count > 0 {
-            let final_value = match (&disc_result.value, &plan.aggregation) {
-                (crate::types::AggregateValue::Scalar(s), query::ast::Aggregation::Avg(_)) => {
-                    let total_scanned = disc_result.rows_scanned + mem_count;
-                    crate::types::AggregateValue::Scalar((s * disc_result.rows_scanned as f64 + mem_sum) / total_scanned as f64)
                 }
-                (crate::types::AggregateValue::Scalar(s), _) => {
-                    crate::types::AggregateValue::Scalar(s + if matches!(plan.aggregation, query::ast::Aggregation::Count) { mem_count as f64 } else { mem_sum })
+                "timer" => {
+                    let arg = parts.get(1).copied().unwrap_or("on");
+                    timer = arg == "on";
+                    println!("Timer: {}", if timer { "on" } else { "off" });
                 }
-                (crate::types::AggregateValue::Empty, query::ast::Aggregation::Avg(_)) => {
-                    crate::types::AggregateValue::Scalar(mem_sum / mem_count as f64)
+                "mode" => {
+                    let arg = parts.get(1).copied().unwrap_or("table");
+                    mode = match arg {
+                        "csv" => OutputMode::Csv,
+                        "json" => OutputMode::Json,
+                        _ => OutputMode::Table,
+                    };
+                    println!("Output mode: {}", arg);
                 }
-                (crate::types::AggregateValue::Empty, _) => {
-                    crate::types::AggregateValue::Scalar(if matches!(plan.aggregation, query::ast::Aggregation::Count) { mem_count as f64 } else { mem_sum })
-                }
-                _ => disc_result.value.clone(), // Fallback for Groups
-            };
-            
-            crate::types::QueryResult {
-                value: final_value,
-                rows_scanned: disc_result.rows_scanned + mem_count,
-                warnings: [disc_result.warnings, vec!["MemTable data included".to_string()]].concat(),
-                ..disc_result
+                _ => println!("Unknown command: .{}", parts[0]),
             }
         } else {
-            disc_result
-        };
-        let duration = start.elapsed();
-
-        println!("Execution Time: {:?}", duration);
-        println!("Rows Scanned: {}", result.rows_scanned);
-        println!("--- Performance Profile ---");
-        println!("  Bloom Filter:     {:.2}ms", result.profile.bloom_filter_ms);
-        println!("  SST Sampling:     {:.2}ms", result.profile.sst_sampling_ms);
-        println!("  Disk IO (Read):   {:.2}ms", result.profile.io_read_ms);
-        println!("  Deserialization:  {:.2}ms", result.profile.deserialization_ms);
-        println!("  CRC Verify:       {:.2}ms", result.profile.crc_verify_ms);
-        println!("  Filtering:        {:.2}ms", result.profile.filtering_ms);
-        println!("  Aggregation:      {:.2}ms", result.profile.aggregation_ms);
-        println!("---------------------------");
-
-        match result.value {
-            AggregateValue::Groups(groups) => {
-                for (k, v, c) in groups {
-                    println!("GROUP: {}|{}|{:?}", k, v, c);
+            let start = Instant::now();
+            match db.execute_sql(&line) {
+                Ok(ExecResult::Query(qr)) => {
+                    let elapsed = start.elapsed();
+                    let formatted = match mode {
+                        OutputMode::Table => format_table(&qr.columns, &qr.rows),
+                        OutputMode::Csv => format_csv(&qr.columns, &qr.rows),
+                        OutputMode::Json => format_json(&qr.columns, &qr.rows),
+                    };
+                    print!("{}", formatted);
+                    println!("{} row(s)", qr.rows.len());
+                    if timer {
+                        println!("Time: {:.3}ms", elapsed.as_secs_f64() * 1000.0);
+                    }
+                }
+                Ok(ExecResult::RowsAffected(n)) => {
+                    let elapsed = start.elapsed();
+                    println!("{} row(s) affected", n);
+                    if timer {
+                        println!("Time: {:.3}ms", elapsed.as_secs_f64() * 1000.0);
+                    }
+                }
+                Ok(ExecResult::Ok) => {
+                    let elapsed = start.elapsed();
+                    println!("OK");
+                    if timer {
+                        println!("Time: {:.3}ms", elapsed.as_secs_f64() * 1000.0);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error: {:?}", e);
                 }
             }
-            AggregateValue::Scalar(s) => {
-                println!("SCALAR: {}|{:?}", s, result.confidence);
-            }
-            AggregateValue::Empty => {
-                println!("EMPTY");
-            }
         }
-        println!("Storage Path: {:?}", result.storage_path);
-        println!("Effective Sampling Rate: {:.4}", result.sampling_rate);
-        
-        if !result.warnings.is_empty() {
-            println!("Warnings: {:?}", result.warnings);
+
+        print!("tba> ");
+        io::stdout().flush().unwrap();
+    }
+}
+
+fn run_query(db: &mut Database, sql: &str) {
+    match db.execute_sql(sql) {
+        Ok(ExecResult::Query(qr)) => {
+            print!("{}", format_table(&qr.columns, &qr.rows));
+            eprintln!("{} row(s)", qr.rows.len());
         }
-        return Ok(());
+        Ok(ExecResult::RowsAffected(n)) => {
+            println!("{} row(s) affected", n);
+        }
+        Ok(ExecResult::Ok) => println!("OK"),
+        Err(e) => {
+            eprintln!("Error: {:?}", e);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn print_info(db: &Database) {
+    println!("=== TiBeAtDB Info ===");
+    for name in db.list_tables() {
+        if let Some(meta) = db.table_stats(&name) {
+            println!(
+                "  Table: {:20}  rows: {:>10}  row_groups: {:>4}",
+                name, meta.row_count, meta.row_group_count
+            );
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+
+    if args.len() < 2 {
+        eprintln!("Usage: tba <database.tba> [sql]");
+        eprintln!("       tba <database.tba> --info");
+        std::process::exit(1);
     }
 
-    Ok(())
+    let db_path = &args[1];
+    let mut db = open_database(db_path);
+
+    if args.len() == 2 {
+        // Interactive REPL
+        run_repl(&mut db);
+    } else if args[2] == "--info" {
+        print_info(&db);
+    } else {
+        // One-shot query
+        let sql = args[2..].join(" ");
+        run_query(&mut db, &sql);
+    }
 }

@@ -1,0 +1,1040 @@
+   Compiling lsm v0.1.0 (/home/tba/projects/lsm)
+warning: unused import: `execute_select_plan`
+ --> src/database.rs:9:80
+  |
+9 | use crate::query::sql_planner::{execute_bound_plan, execute_bound_plan_chunks, execute_select_plan, needed_columns, QueryResult};
+  |                                                                                ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::storage::columnar::encoding::rle::RleEncoder`
+   --> src/database.rs:883:13
+    |
+883 |         use crate::storage::columnar::encoding::rle::RleEncoder;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused variable: `select`
+   --> src/database.rs:366:55
+    |
+366 |             BoundPlan::CreateView { name, or_replace, select } => {
+    |                                                       ^^^^^^ help: try ignoring the field: `select: _`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src/database.rs:625:13
+    |
+625 |         let mut global_vecs: Vec<Vec<u8>> = vec![Vec::new(); num_cols]; // scratch: column index → flat bytes
+    |             ----^^^^^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `global_vecs`
+   --> src/database.rs:625:13
+    |
+625 |         let mut global_vecs: Vec<Vec<u8>> = vec![Vec::new(); num_cols]; // scratch: column index → flat bytes
+    |             ^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_global_vecs`
+
+warning: field `row_group_size` is never read
+   --> src/database.rs:115:5
+    |
+110 | pub struct Database {
+    |            -------- field in this struct
+...
+115 |     row_group_size: usize,
+    |     ^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `merge` is never used
+   --> src/execution/operators/aggregate.rs:149:8
+    |
+ 43 | impl AccumulatorState {
+    | --------------------- method in this implementation
+...
+149 |     fn merge(&mut self, other: &AccumulatorState) {
+    |        ^^^^^
+
+warning: methods `parse_create_table` and `parse_drop_table` are never used
+   --> src/query/sql_parser.rs:442:8
+    |
+ 40 | impl SqlParser {
+    | -------------- methods in this implementation
+...
+442 |     fn parse_create_table(&mut self) -> Result<CreateTableStmt, QueryError> {
+    |        ^^^^^^^^^^^^^^^^^^
+...
+504 |     fn parse_drop_table(&mut self) -> Result<DropTableStmt, QueryError> {
+    |        ^^^^^^^^^^^^^^^^
+
+warning: field `reader_idx` is never read
+  --> src/storage/compaction/merger.rs:18:13
+   |
+16 |         struct MergeEntry {
+   |                ---------- field in this struct
+17 |             row: crate::types::RowDisk,
+18 |             reader_idx: usize,
+   |             ^^^^^^^^^^
+
+warning: field `path` is never read
+   --> src/storage/wal.rs:135:5
+    |
+132 | pub struct WalWriter {
+    |            --------- field in this struct
+...
+135 |     path: PathBuf,
+    |     ^^^^
+
+warning: `lsm` (lib) generated 10 warnings (run `cargo fix --lib -p lsm` to apply 5 suggestions)
+warning: unused import: `ExecResult`
+ --> src/bin/profile_5agg.rs:1:31
+  |
+1 | use lsm::database::{Database, ExecResult};
+  |                               ^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `std::path::PathBuf`
+ --> src/main.rs:5:5
+  |
+5 | use std::path::PathBuf;
+  |     ^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `all_chunks`
+   --> src/bin/profile_harness.rs:199:10
+    |
+199 |     let (all_chunks, all_schema) = db.load_table_as_datachunks("events").unwrap();
+    |          ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_all_chunks`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `all_schema`
+   --> src/bin/profile_harness.rs:199:22
+    |
+199 |     let (all_chunks, all_schema) = db.load_table_as_datachunks("events").unwrap();
+    |                      ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_all_schema`
+
+warning: function `schema` is never used
+  --> src/bin/profile_harness.rs:52:4
+   |
+52 | fn schema() -> Vec<(String, DataType)> {
+   |    ^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `bench_crud` is never used
+   --> benches/e2e_sql.rs:243:4
+    |
+243 | fn bench_crud(c: &mut Criterion) {
+    |    ^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `lsm` (bin "profile_5agg") generated 1 warning (run `cargo fix --bin "profile_5agg" -p lsm` to apply 1 suggestion)
+warning: `lsm` (bin "lsm") generated 1 warning (run `cargo fix --bin "lsm" -p lsm` to apply 1 suggestion)
+warning: `lsm` (bin "profile_harness") generated 3 warnings (run `cargo fix --bin "profile_harness" -p lsm` to apply 2 suggestions)
+warning: `lsm` (bench "e2e_sql") generated 1 warning
+    Finished `bench` profile [optimized] target(s) in 9.22s
+     Running benches/e2e_sql.rs (target/release/deps/e2e_sql-4f9074947ad72d6d)
+Benchmarking e2e/full_scan/count_star/1000
+Benchmarking e2e/full_scan/count_star/1000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/count_star/1000: Collecting 100 samples in estimated 5.0027 s (5.8M iterations)
+Benchmarking e2e/full_scan/count_star/1000: Analyzing
+e2e/full_scan/count_star/1000
+                        time:   [852.37 ns 858.63 ns 864.95 ns]
+                        thrpt:  [1.1561 Gelem/s 1.1647 Gelem/s 1.1732 Gelem/s]
+                 change:
+                        time:   [-13.291% -12.059% -10.859%] (p = 0.00 < 0.05)
+                        thrpt:  [+12.182% +13.712% +15.329%]
+                        Performance has improved.
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high mild
+Benchmarking e2e/full_scan/sum_amount/1000
+Benchmarking e2e/full_scan/sum_amount/1000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/sum_amount/1000: Collecting 100 samples in estimated 5.0020 s (4.0M iterations)
+Benchmarking e2e/full_scan/sum_amount/1000: Analyzing
+e2e/full_scan/sum_amount/1000
+                        time:   [1.2399 µs 1.2486 µs 1.2571 µs]
+                        thrpt:  [795.50 Melem/s 800.92 Melem/s 806.50 Melem/s]
+                 change:
+                        time:   [-59.849% -59.352% -58.885%] (p = 0.00 < 0.05)
+                        thrpt:  [+143.22% +146.02% +149.06%]
+                        Performance has improved.
+Benchmarking e2e/full_scan/avg_level/1000
+Benchmarking e2e/full_scan/avg_level/1000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/avg_level/1000: Collecting 100 samples in estimated 5.0019 s (4.2M iterations)
+Benchmarking e2e/full_scan/avg_level/1000: Analyzing
+e2e/full_scan/avg_level/1000
+                        time:   [1.1931 µs 1.2010 µs 1.2091 µs]
+                        thrpt:  [827.07 Melem/s 832.63 Melem/s 838.16 Melem/s]
+                 change:
+                        time:   [-63.175% -62.553% -61.872%] (p = 0.00 < 0.05)
+                        thrpt:  [+162.28% +167.04% +171.56%]
+                        Performance has improved.
+Found 7 outliers among 100 measurements (7.00%)
+  4 (4.00%) high mild
+  3 (3.00%) high severe
+Benchmarking e2e/full_scan/min_max_amount/1000
+Benchmarking e2e/full_scan/min_max_amount/1000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/min_max_amount/1000: Collecting 100 samples in estimated 5.0005 s (2.5M iterations)
+Benchmarking e2e/full_scan/min_max_amount/1000: Analyzing
+e2e/full_scan/min_max_amount/1000
+                        time:   [1.9779 µs 1.9837 µs 1.9906 µs]
+                        thrpt:  [502.35 Melem/s 504.11 Melem/s 505.59 Melem/s]
+                 change:
+                        time:   [-10.219% -8.4423% -6.8831%] (p = 0.00 < 0.05)
+                        thrpt:  [+7.3919% +9.2208% +11.382%]
+                        Performance has improved.
+Found 16 outliers among 100 measurements (16.00%)
+  3 (3.00%) low mild
+  1 (1.00%) high mild
+  12 (12.00%) high severe
+Benchmarking e2e/full_scan/count_star/10000
+Benchmarking e2e/full_scan/count_star/10000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/count_star/10000: Collecting 100 samples in estimated 5.0012 s (5.6M iterations)
+Benchmarking e2e/full_scan/count_star/10000: Analyzing
+e2e/full_scan/count_star/10000
+                        time:   [874.87 ns 881.27 ns 887.91 ns]
+                        thrpt:  [11.262 Gelem/s 11.347 Gelem/s 11.430 Gelem/s]
+                 change:
+                        time:   [-27.437% -22.178% -16.771%] (p = 0.00 < 0.05)
+                        thrpt:  [+20.150% +28.498% +37.811%]
+                        Performance has improved.
+Found 17 outliers among 100 measurements (17.00%)
+  8 (8.00%) low severe
+  2 (2.00%) low mild
+  2 (2.00%) high mild
+  5 (5.00%) high severe
+Benchmarking e2e/full_scan/sum_amount/10000
+Benchmarking e2e/full_scan/sum_amount/10000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/sum_amount/10000: Collecting 100 samples in estimated 5.0031 s (2.6M iterations)
+Benchmarking e2e/full_scan/sum_amount/10000: Analyzing
+e2e/full_scan/sum_amount/10000
+                        time:   [1.9202 µs 1.9344 µs 1.9492 µs]
+                        thrpt:  [5.1304 Gelem/s 5.1694 Gelem/s 5.2077 Gelem/s]
+                 change:
+                        time:   [-85.259% -84.692% -84.164%] (p = 0.00 < 0.05)
+                        thrpt:  [+531.48% +553.26% +578.39%]
+                        Performance has improved.
+Benchmarking e2e/full_scan/avg_level/10000
+Benchmarking e2e/full_scan/avg_level/10000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/avg_level/10000: Collecting 100 samples in estimated 5.0078 s (3.0M iterations)
+Benchmarking e2e/full_scan/avg_level/10000: Analyzing
+e2e/full_scan/avg_level/10000
+                        time:   [1.6374 µs 1.6485 µs 1.6590 µs]
+                        thrpt:  [6.0276 Gelem/s 6.0663 Gelem/s 6.1073 Gelem/s]
+                 change:
+                        time:   [-86.955% -86.359% -85.882%] (p = 0.00 < 0.05)
+                        thrpt:  [+608.34% +633.07% +666.57%]
+                        Performance has improved.
+Found 24 outliers among 100 measurements (24.00%)
+  11 (11.00%) low severe
+  3 (3.00%) low mild
+  4 (4.00%) high mild
+  6 (6.00%) high severe
+Benchmarking e2e/full_scan/min_max_amount/10000
+Benchmarking e2e/full_scan/min_max_amount/10000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/min_max_amount/10000: Collecting 100 samples in estimated 5.0118 s (1.1M iterations)
+Benchmarking e2e/full_scan/min_max_amount/10000: Analyzing
+e2e/full_scan/min_max_amount/10000
+                        time:   [4.4706 µs 4.5027 µs 4.5343 µs]
+                        thrpt:  [2.2054 Gelem/s 2.2209 Gelem/s 2.2368 Gelem/s]
+                 change:
+                        time:   [-14.747% -10.190% -5.8802%] (p = 0.00 < 0.05)
+                        thrpt:  [+6.2476% +11.347% +17.298%]
+                        Performance has improved.
+Found 2 outliers among 100 measurements (2.00%)
+  2 (2.00%) high mild
+Benchmarking e2e/full_scan/count_star/100000
+Benchmarking e2e/full_scan/count_star/100000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/count_star/100000: Collecting 100 samples in estimated 5.0004 s (4.5M iterations)
+Benchmarking e2e/full_scan/count_star/100000: Analyzing
+e2e/full_scan/count_star/100000
+                        time:   [1.1018 µs 1.1066 µs 1.1107 µs]
+                        thrpt:  [90.031 Gelem/s 90.365 Gelem/s 90.764 Gelem/s]
+                 change:
+                        time:   [-24.788% -20.867% -17.038%] (p = 0.00 < 0.05)
+                        thrpt:  [+20.538% +26.370% +32.958%]
+                        Performance has improved.
+Benchmarking e2e/full_scan/sum_amount/100000
+Benchmarking e2e/full_scan/sum_amount/100000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/sum_amount/100000: Collecting 100 samples in estimated 5.0185 s (495k iterations)
+Benchmarking e2e/full_scan/sum_amount/100000: Analyzing
+e2e/full_scan/sum_amount/100000
+                        time:   [9.9800 µs 10.065 µs 10.155 µs]
+                        thrpt:  [9.8473 Gelem/s 9.9353 Gelem/s 10.020 Gelem/s]
+                 change:
+                        time:   [-93.388% -93.305% -93.215%] (p = 0.00 < 0.05)
+                        thrpt:  [+1373.9% +1393.7% +1412.4%]
+                        Performance has improved.
+Found 5 outliers among 100 measurements (5.00%)
+  4 (4.00%) high mild
+  1 (1.00%) high severe
+Benchmarking e2e/full_scan/avg_level/100000
+Benchmarking e2e/full_scan/avg_level/100000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/avg_level/100000: Collecting 100 samples in estimated 5.0189 s (838k iterations)
+Benchmarking e2e/full_scan/avg_level/100000: Analyzing
+e2e/full_scan/avg_level/100000
+                        time:   [6.1110 µs 6.1475 µs 6.1793 µs]
+                        thrpt:  [16.183 Gelem/s 16.267 Gelem/s 16.364 Gelem/s]
+                 change:
+                        time:   [-95.892% -95.853% -95.816%] (p = 0.00 < 0.05)
+                        thrpt:  [+2290.3% +2311.7% +2334.3%]
+                        Performance has improved.
+Benchmarking e2e/full_scan/min_max_amount/100000
+Benchmarking e2e/full_scan/min_max_amount/100000: Warming up for 3.0000 s
+Benchmarking e2e/full_scan/min_max_amount/100000: Collecting 100 samples in estimated 5.0595 s (172k iterations)
+Benchmarking e2e/full_scan/min_max_amount/100000: Analyzing
+e2e/full_scan/min_max_amount/100000
+                        time:   [30.074 µs 30.371 µs 30.711 µs]
+                        thrpt:  [3.2562 Gelem/s 3.2926 Gelem/s 3.3251 Gelem/s]
+                 change:
+                        time:   [-21.046% -15.850% -10.628%] (p = 0.00 < 0.05)
+                        thrpt:  [+11.892% +18.835% +26.656%]
+                        Performance has improved.
+Found 8 outliers among 100 measurements (8.00%)
+  3 (3.00%) low mild
+  2 (2.00%) high mild
+  3 (3.00%) high severe
+
+Benchmarking e2e/filtered_agg/count_eq_filter/1000
+Benchmarking e2e/filtered_agg/count_eq_filter/1000: Warming up for 3.0000 s
+Benchmarking e2e/filtered_agg/count_eq_filter/1000: Collecting 100 samples in estimated 5.0041 s (1.2M iterations)
+Benchmarking e2e/filtered_agg/count_eq_filter/1000: Analyzing
+e2e/filtered_agg/count_eq_filter/1000
+                        time:   [4.2947 µs 4.3224 µs 4.3493 µs]
+                        thrpt:  [229.92 Melem/s 231.35 Melem/s 232.85 Melem/s]
+                 change:
+                        time:   [-28.200% -22.541% -16.744%] (p = 0.00 < 0.05)
+                        thrpt:  [+20.111% +29.100% +39.275%]
+                        Performance has improved.
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high severe
+Benchmarking e2e/filtered_agg/sum_range_filter/1000
+Benchmarking e2e/filtered_agg/sum_range_filter/1000: Warming up for 3.0000 s
+Benchmarking e2e/filtered_agg/sum_range_filter/1000: Collecting 100 samples in estimated 5.0160 s (843k iterations)
+Benchmarking e2e/filtered_agg/sum_range_filter/1000: Analyzing
+e2e/filtered_agg/sum_range_filter/1000
+                        time:   [5.8038 µs 5.8452 µs 5.8993 µs]
+                        thrpt:  [169.51 Melem/s 171.08 Melem/s 172.30 Melem/s]
+                 change:
+                        time:   [-15.504% -11.550% -7.8415%] (p = 0.00 < 0.05)
+                        thrpt:  [+8.5087% +13.058% +18.349%]
+                        Performance has improved.
+Found 2 outliers among 100 measurements (2.00%)
+  2 (2.00%) high mild
+Benchmarking e2e/filtered_agg/count_compound_filter/1000
+Benchmarking e2e/filtered_agg/count_compound_filter/1000: Warming up for 3.0000 s
+Benchmarking e2e/filtered_agg/count_compound_filter/1000: Collecting 100 samples in estimated 5.0005 s (656k iterations)
+Benchmarking e2e/filtered_agg/count_compound_filter/1000: Analyzing
+e2e/filtered_agg/count_compound_filter/1000
+                        time:   [7.6266 µs 7.6533 µs 7.6822 µs]
+                        thrpt:  [130.17 Melem/s 130.66 Melem/s 131.12 Melem/s]
+                 change:
+                        time:   [-13.721% -9.2059% -4.9884%] (p = 0.00 < 0.05)
+                        thrpt:  [+5.2503% +10.139% +15.903%]
+                        Performance has improved.
+Found 11 outliers among 100 measurements (11.00%)
+  1 (1.00%) low mild
+  6 (6.00%) high mild
+  4 (4.00%) high severe
+Benchmarking e2e/filtered_agg/avg_high_card_filter/1000
+Benchmarking e2e/filtered_agg/avg_high_card_filter/1000: Warming up for 3.0000 s
+Benchmarking e2e/filtered_agg/avg_high_card_filter/1000: Collecting 100 samples in estimated 5.0311 s (712k iterations)
+Benchmarking e2e/filtered_agg/avg_high_card_filter/1000: Analyzing
+e2e/filtered_agg/avg_high_card_filter/1000
+                        time:   [7.0678 µs 7.1364 µs 7.2148 µs]
+                        thrpt:  [138.60 Melem/s 140.13 Melem/s 141.49 Melem/s]
+                 change:
+                        time:   [-21.294% -17.896% -14.764%] (p = 0.00 < 0.05)
+                        thrpt:  [+17.321% +21.797% +27.055%]
+                        Performance has improved.
+Found 2 outliers among 100 measurements (2.00%)
+  2 (2.00%) high severe
+Benchmarking e2e/filtered_agg/sum_not_eq/1000
+Benchmarking e2e/filtered_agg/sum_not_eq/1000: Warming up for 3.0000 s
+Benchmarking e2e/filtered_agg/sum_not_eq/1000: Collecting 100 samples in estimated 5.0008 s (783k iterations)
+Benchmarking e2e/filtered_agg/sum_not_eq/1000: Analyzing
+e2e/filtered_agg/sum_not_eq/1000
+                        time:   [6.4133 µs 6.4681 µs 6.5252 µs]
+                        thrpt:  [153.25 Melem/s 154.61 Melem/s 155.93 Melem/s]
+                 change:
+                        time:   [-18.567% -15.318% -12.569%] (p = 0.00 < 0.05)
+                        thrpt:  [+14.376% +18.089% +22.800%]
+                        Performance has improved.
+Found 21 outliers among 100 measurements (21.00%)
+  6 (6.00%) low severe
+  9 (9.00%) low mild
+  3 (3.00%) high mild
+  3 (3.00%) high severe
+Benchmarking e2e/filtered_agg/count_eq_filter/10000
+Benchmarking e2e/filtered_agg/count_eq_filter/10000: Warming up for 3.0000 s
+Benchmarking e2e/filtered_agg/count_eq_filter/10000: Collecting 100 samples in estimated 5.0142 s (273k iterations)
+Benchmarking e2e/filtered_agg/count_eq_filter/10000: Analyzing
+e2e/filtered_agg/count_eq_filter/10000
+                        time:   [18.150 µs 18.356 µs 18.619 µs]
+                        thrpt:  [537.09 Melem/s 544.77 Melem/s 550.96 Melem/s]
+                 change:
+                        time:   [-8.9328% -3.4946% +1.3673%] (p = 0.23 > 0.05)
+                        thrpt:  [-1.3489% +3.6212% +9.8090%]
+                        No change in performance detected.
+Found 7 outliers among 100 measurements (7.00%)
+  2 (2.00%) high mild
+  5 (5.00%) high severe
+Benchmarking e2e/filtered_agg/sum_range_filter/10000
+Benchmarking e2e/filtered_agg/sum_range_filter/10000: Warming up for 3.0000 s
+Benchmarking e2e/filtered_agg/sum_range_filter/10000: Collecting 100 samples in estimated 5.1460 s (167k iterations)
+Benchmarking e2e/filtered_agg/sum_range_filter/10000: Analyzing
+e2e/filtered_agg/sum_range_filter/10000
+                        time:   [31.411 µs 31.650 µs 31.915 µs]
+                        thrpt:  [313.34 Melem/s 315.95 Melem/s 318.36 Melem/s]
+                 change:
+                        time:   [+1.2644% +2.1061% +3.0923%] (p = 0.00 < 0.05)
+                        thrpt:  [-2.9996% -2.0627% -1.2486%]
+                        Performance has regressed.
+Found 5 outliers among 100 measurements (5.00%)
+  1 (1.00%) low mild
+  1 (1.00%) high mild
+  3 (3.00%) high severe
+Benchmarking e2e/filtered_agg/count_compound_filter/10000
+Benchmarking e2e/filtered_agg/count_compound_filter/10000: Warming up for 3.0000 s
+Benchmarking e2e/filtered_agg/count_compound_filter/10000: Collecting 100 samples in estimated 5.1051 s (116k iterations)
+Benchmarking e2e/filtered_agg/count_compound_filter/10000: Analyzing
+e2e/filtered_agg/count_compound_filter/10000
+                        time:   [44.687 µs 45.010 µs 45.334 µs]
+                        thrpt:  [220.59 Melem/s 222.17 Melem/s 223.78 Melem/s]
+                 change:
+                        time:   [+1.6677% +2.4912% +3.3958%] (p = 0.00 < 0.05)
+                        thrpt:  [-3.2843% -2.4307% -1.6403%]
+                        Performance has regressed.
+Found 6 outliers among 100 measurements (6.00%)
+  6 (6.00%) high mild
+Benchmarking e2e/filtered_agg/avg_high_card_filter/10000
+Benchmarking e2e/filtered_agg/avg_high_card_filter/10000: Warming up for 3.0000 s
+Benchmarking e2e/filtered_agg/avg_high_card_filter/10000: Collecting 100 samples in estimated 5.0034 s (237k iterations)
+Benchmarking e2e/filtered_agg/avg_high_card_filter/10000: Analyzing
+e2e/filtered_agg/avg_high_card_filter/10000
+                        time:   [20.802 µs 20.995 µs 21.242 µs]
+                        thrpt:  [470.77 Melem/s 476.29 Melem/s 480.72 Melem/s]
+                 change:
+                        time:   [+5.2253% +6.2444% +7.3438%] (p = 0.00 < 0.05)
+                        thrpt:  [-6.8414% -5.8774% -4.9658%]
+                        Performance has regressed.
+Found 7 outliers among 100 measurements (7.00%)
+  3 (3.00%) high mild
+  4 (4.00%) high severe
+Benchmarking e2e/filtered_agg/sum_not_eq/10000
+Benchmarking e2e/filtered_agg/sum_not_eq/10000: Warming up for 3.0000 s
+Benchmarking e2e/filtered_agg/sum_not_eq/10000: Collecting 100 samples in estimated 5.1021 s (141k iterations)
+Benchmarking e2e/filtered_agg/sum_not_eq/10000: Analyzing
+e2e/filtered_agg/sum_not_eq/10000
+                        time:   [35.600 µs 35.822 µs 36.044 µs]
+                        thrpt:  [277.44 Melem/s 279.15 Melem/s 280.90 Melem/s]
+                 change:
+                        time:   [+1.2270% +2.3989% +3.7234%] (p = 0.00 < 0.05)
+                        thrpt:  [-3.5898% -2.3427% -1.2121%]
+                        Performance has regressed.
+Found 3 outliers among 100 measurements (3.00%)
+  1 (1.00%) high mild
+  2 (2.00%) high severe
+
+Benchmarking e2e/group_by/count_by_status/1000
+Benchmarking e2e/group_by/count_by_status/1000: Warming up for 3.0000 s
+Benchmarking e2e/group_by/count_by_status/1000: Collecting 100 samples in estimated 5.0262 s (449k iterations)
+Benchmarking e2e/group_by/count_by_status/1000: Analyzing
+e2e/group_by/count_by_status/1000
+                        time:   [10.831 µs 10.929 µs 11.036 µs]
+                        thrpt:  [90.616 Melem/s 91.503 Melem/s 92.324 Melem/s]
+                 change:
+                        time:   [+0.9291% +1.8083% +2.6853%] (p = 0.00 < 0.05)
+                        thrpt:  [-2.6151% -1.7762% -0.9206%]
+                        Change within noise threshold.
+Found 3 outliers among 100 measurements (3.00%)
+  2 (2.00%) high mild
+  1 (1.00%) high severe
+Benchmarking e2e/group_by/sum_by_status/1000
+Benchmarking e2e/group_by/sum_by_status/1000: Warming up for 3.0000 s
+Benchmarking e2e/group_by/sum_by_status/1000: Collecting 100 samples in estimated 5.0189 s (419k iterations)
+Benchmarking e2e/group_by/sum_by_status/1000: Analyzing
+e2e/group_by/sum_by_status/1000
+                        time:   [11.933 µs 12.016 µs 12.105 µs]
+                        thrpt:  [82.611 Melem/s 83.222 Melem/s 83.804 Melem/s]
+                 change:
+                        time:   [+3.7005% +4.9887% +6.3929%] (p = 0.00 < 0.05)
+                        thrpt:  [-6.0088% -4.7517% -3.5685%]
+                        Performance has regressed.
+Found 8 outliers among 100 measurements (8.00%)
+  3 (3.00%) high mild
+  5 (5.00%) high severe
+Benchmarking e2e/group_by/count_by_status_country/1000
+Benchmarking e2e/group_by/count_by_status_country/1000: Warming up for 3.0000 s
+Benchmarking e2e/group_by/count_by_status_country/1000: Collecting 100 samples in estimated 5.6817 s (35k iterations)
+Benchmarking e2e/group_by/count_by_status_country/1000: Analyzing
+e2e/group_by/count_by_status_country/1000
+                        time:   [161.39 µs 162.23 µs 163.11 µs]
+                        thrpt:  [6.1307 Melem/s 6.1643 Melem/s 6.1962 Melem/s]
+                 change:
+                        time:   [+4.3927% +5.2370% +6.1484%] (p = 0.00 < 0.05)
+                        thrpt:  [-5.7923% -4.9764% -4.2079%]
+                        Performance has regressed.
+Found 5 outliers among 100 measurements (5.00%)
+  1 (1.00%) low mild
+  1 (1.00%) high mild
+  3 (3.00%) high severe
+Benchmarking e2e/group_by/avg_by_2cols/1000
+Benchmarking e2e/group_by/avg_by_2cols/1000: Warming up for 3.0000 s
+Benchmarking e2e/group_by/avg_by_2cols/1000: Collecting 100 samples in estimated 5.7845 s (35k iterations)
+Benchmarking e2e/group_by/avg_by_2cols/1000: Analyzing
+e2e/group_by/avg_by_2cols/1000
+                        time:   [163.13 µs 164.06 µs 165.07 µs]
+                        thrpt:  [6.0582 Melem/s 6.0952 Melem/s 6.1300 Melem/s]
+                 change:
+                        time:   [+5.7385% +6.8413% +8.0190%] (p = 0.00 < 0.05)
+                        thrpt:  [-7.4237% -6.4032% -5.4271%]
+                        Performance has regressed.
+Found 10 outliers among 100 measurements (10.00%)
+  4 (4.00%) low mild
+  1 (1.00%) high mild
+  5 (5.00%) high severe
+Benchmarking e2e/group_by/group_filter_sum/1000
+Benchmarking e2e/group_by/group_filter_sum/1000: Warming up for 3.0000 s
+Benchmarking e2e/group_by/group_filter_sum/1000: Collecting 100 samples in estimated 5.0412 s (500k iterations)
+Benchmarking e2e/group_by/group_filter_sum/1000: Analyzing
+e2e/group_by/group_filter_sum/1000
+                        time:   [9.9719 µs 9.9972 µs 10.028 µs]
+                        thrpt:  [99.722 Melem/s 100.03 Melem/s 100.28 Melem/s]
+                 change:
+                        time:   [+2.6285% +4.7710% +6.5201%] (p = 0.00 < 0.05)
+                        thrpt:  [-6.1210% -4.5538% -2.5612%]
+                        Performance has regressed.
+Found 14 outliers among 100 measurements (14.00%)
+  1 (1.00%) low severe
+  4 (4.00%) high mild
+  9 (9.00%) high severe
+Benchmarking e2e/group_by/count_by_status/10000
+Benchmarking e2e/group_by/count_by_status/10000: Warming up for 3.0000 s
+Benchmarking e2e/group_by/count_by_status/10000: Collecting 100 samples in estimated 5.0146 s (56k iterations)
+Benchmarking e2e/group_by/count_by_status/10000: Analyzing
+e2e/group_by/count_by_status/10000
+                        time:   [88.555 µs 89.302 µs 90.197 µs]
+                        thrpt:  [110.87 Melem/s 111.98 Melem/s 112.92 Melem/s]
+                 change:
+                        time:   [+0.3951% +1.6173% +2.9823%] (p = 0.01 < 0.05)
+                        thrpt:  [-2.8960% -1.5916% -0.3935%]
+                        Change within noise threshold.
+Found 5 outliers among 100 measurements (5.00%)
+  4 (4.00%) high mild
+  1 (1.00%) high severe
+Benchmarking e2e/group_by/sum_by_status/10000
+Benchmarking e2e/group_by/sum_by_status/10000: Warming up for 3.0000 s
+Benchmarking e2e/group_by/sum_by_status/10000: Collecting 100 samples in estimated 5.3925 s (56k iterations)
+Benchmarking e2e/group_by/sum_by_status/10000: Analyzing
+e2e/group_by/sum_by_status/10000
+                        time:   [96.253 µs 96.861 µs 97.493 µs]
+                        thrpt:  [102.57 Melem/s 103.24 Melem/s 103.89 Melem/s]
+                 change:
+                        time:   [-1.9089% -0.6184% +0.5803%] (p = 0.34 > 0.05)
+                        thrpt:  [-0.5770% +0.6222% +1.9460%]
+                        No change in performance detected.
+Found 2 outliers among 100 measurements (2.00%)
+  1 (1.00%) high mild
+  1 (1.00%) high severe
+Benchmarking e2e/group_by/count_by_status_country/10000
+Benchmarking e2e/group_by/count_by_status_country/10000: Warming up for 3.0000 s
+Benchmarking e2e/group_by/count_by_status_country/10000: Collecting 100 samples in estimated 5.4674 s (10k iterations)
+Benchmarking e2e/group_by/count_by_status_country/10000: Analyzing
+e2e/group_by/count_by_status_country/10000
+                        time:   [535.94 µs 537.90 µs 539.94 µs]
+                        thrpt:  [18.520 Melem/s 18.591 Melem/s 18.659 Melem/s]
+                 change:
+                        time:   [+3.1946% +3.9390% +4.7430%] (p = 0.00 < 0.05)
+                        thrpt:  [-4.5282% -3.7897% -3.0957%]
+                        Performance has regressed.
+Found 5 outliers among 100 measurements (5.00%)
+  3 (3.00%) high mild
+  2 (2.00%) high severe
+Benchmarking e2e/group_by/avg_by_2cols/10000
+Benchmarking e2e/group_by/avg_by_2cols/10000: Warming up for 3.0000 s
+Benchmarking e2e/group_by/avg_by_2cols/10000: Collecting 100 samples in estimated 5.6596 s (10k iterations)
+Benchmarking e2e/group_by/avg_by_2cols/10000: Analyzing
+e2e/group_by/avg_by_2cols/10000
+                        time:   [554.45 µs 557.25 µs 560.85 µs]
+                        thrpt:  [17.830 Melem/s 17.945 Melem/s 18.036 Melem/s]
+                 change:
+                        time:   [+2.8968% +3.6044% +4.2931%] (p = 0.00 < 0.05)
+                        thrpt:  [-4.1164% -3.4790% -2.8153%]
+                        Performance has regressed.
+Found 4 outliers among 100 measurements (4.00%)
+  4 (4.00%) high mild
+Benchmarking e2e/group_by/group_filter_sum/10000
+Benchmarking e2e/group_by/group_filter_sum/10000: Warming up for 3.0000 s
+Benchmarking e2e/group_by/group_filter_sum/10000: Collecting 100 samples in estimated 5.3083 s (86k iterations)
+Benchmarking e2e/group_by/group_filter_sum/10000: Analyzing
+e2e/group_by/group_filter_sum/10000
+                        time:   [60.873 µs 61.223 µs 61.607 µs]
+                        thrpt:  [162.32 Melem/s 163.34 Melem/s 164.28 Melem/s]
+                 change:
+                        time:   [+1.7936% +2.5706% +3.3428%] (p = 0.00 < 0.05)
+                        thrpt:  [-3.2346% -2.5062% -1.7620%]
+                        Performance has regressed.
+Found 18 outliers among 100 measurements (18.00%)
+  1 (1.00%) low severe
+  8 (8.00%) low mild
+  8 (8.00%) high mild
+  1 (1.00%) high severe
+
+Benchmarking e2e/order_limit/top10_by_amount/1000
+Benchmarking e2e/order_limit/top10_by_amount/1000: Warming up for 3.0000 s
+Benchmarking e2e/order_limit/top10_by_amount/1000: Collecting 100 samples in estimated 5.0182 s (273k iterations)
+Benchmarking e2e/order_limit/top10_by_amount/1000: Analyzing
+e2e/order_limit/top10_by_amount/1000
+                        time:   [18.127 µs 18.227 µs 18.326 µs]
+                        thrpt:  [54.566 Melem/s 54.865 Melem/s 55.166 Melem/s]
+                 change:
+                        time:   [+3.4993% +4.7269% +6.0400%] (p = 0.00 < 0.05)
+                        thrpt:  [-5.6959% -4.5136% -3.3810%]
+                        Performance has regressed.
+Found 20 outliers among 100 measurements (20.00%)
+  1 (1.00%) low severe
+  13 (13.00%) low mild
+  2 (2.00%) high mild
+  4 (4.00%) high severe
+Benchmarking e2e/order_limit/top10_by_amount/10000
+Benchmarking e2e/order_limit/top10_by_amount/10000: Warming up for 3.0000 s
+Benchmarking e2e/order_limit/top10_by_amount/10000: Collecting 100 samples in estimated 5.1822 s (96k iterations)
+Benchmarking e2e/order_limit/top10_by_amount/10000: Analyzing
+e2e/order_limit/top10_by_amount/10000
+                        time:   [53.430 µs 53.786 µs 54.188 µs]
+                        thrpt:  [184.54 Melem/s 185.92 Melem/s 187.16 Melem/s]
+                 change:
+                        time:   [+0.4723% +1.4317% +2.5277%] (p = 0.00 < 0.05)
+                        thrpt:  [-2.4654% -1.4114% -0.4700%]
+                        Change within noise threshold.
+Found 6 outliers among 100 measurements (6.00%)
+  2 (2.00%) high mild
+  4 (4.00%) high severe
+
+Benchmarking e2e/aqp/approx_count_distinct_user/1000
+Benchmarking e2e/aqp/approx_count_distinct_user/1000: Warming up for 3.0000 s
+Benchmarking e2e/aqp/approx_count_distinct_user/1000: Collecting 100 samples in estimated 5.0063 s (252k iterations)
+Benchmarking e2e/aqp/approx_count_distinct_user/1000: Analyzing
+e2e/aqp/approx_count_distinct_user/1000
+                        time:   [20.063 µs 20.205 µs 20.334 µs]
+                        thrpt:  [49.178 Melem/s 49.494 Melem/s 49.842 Melem/s]
+                 change:
+                        time:   [-0.0948% +0.8938% +1.9358%] (p = 0.08 > 0.05)
+                        thrpt:  [-1.8990% -0.8859% +0.0949%]
+                        No change in performance detected.
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high mild
+Benchmarking e2e/aqp/approx_p99_amount/1000
+Benchmarking e2e/aqp/approx_p99_amount/1000: Warming up for 3.0000 s
+Benchmarking e2e/aqp/approx_p99_amount/1000: Collecting 100 samples in estimated 5.0359 s (475k iterations)
+Benchmarking e2e/aqp/approx_p99_amount/1000: Analyzing
+e2e/aqp/approx_p99_amount/1000
+                        time:   [10.081 µs 10.171 µs 10.274 µs]
+                        thrpt:  [97.329 Melem/s 98.323 Melem/s 99.199 Melem/s]
+                 change:
+                        time:   [-2.8189% -1.5995% -0.3306%] (p = 0.01 < 0.05)
+                        thrpt:  [+0.3317% +1.6255% +2.9006%]
+                        Change within noise threshold.
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high severe
+Benchmarking e2e/aqp/approx_count_distinct_user/10000
+Benchmarking e2e/aqp/approx_count_distinct_user/10000: Warming up for 3.0000 s
+Benchmarking e2e/aqp/approx_count_distinct_user/10000: Collecting 100 samples in estimated 5.0511 s (35k iterations)
+Benchmarking e2e/aqp/approx_count_distinct_user/10000: Analyzing
+e2e/aqp/approx_count_distinct_user/10000
+                        time:   [138.54 µs 139.82 µs 141.12 µs]
+                        thrpt:  [70.860 Melem/s 71.521 Melem/s 72.184 Melem/s]
+                 change:
+                        time:   [+2.3668% +3.2337% +4.1623%] (p = 0.00 < 0.05)
+                        thrpt:  [-3.9960% -3.1324% -2.3121%]
+                        Performance has regressed.
+Benchmarking e2e/aqp/approx_p99_amount/10000
+Benchmarking e2e/aqp/approx_p99_amount/10000: Warming up for 3.0000 s
+Benchmarking e2e/aqp/approx_p99_amount/10000: Collecting 100 samples in estimated 5.1727 s (35k iterations)
+Benchmarking e2e/aqp/approx_p99_amount/10000: Analyzing
+e2e/aqp/approx_p99_amount/10000
+                        time:   [146.36 µs 147.05 µs 147.69 µs]
+                        thrpt:  [67.710 Melem/s 68.003 Melem/s 68.326 Melem/s]
+                 change:
+                        time:   [-2.0414% -1.2011% -0.3459%] (p = 0.00 < 0.05)
+                        thrpt:  [+0.3471% +1.2157% +2.0839%]
+                        Change within noise threshold.
+Found 11 outliers among 100 measurements (11.00%)
+  2 (2.00%) low severe
+  4 (4.00%) low mild
+  3 (3.00%) high mild
+  2 (2.00%) high severe
+
+Benchmarking e2e/parse_plan/5_complex_queries_empty_table
+Benchmarking e2e/parse_plan/5_complex_queries_empty_table: Warming up for 3.0000 s
+Benchmarking e2e/parse_plan/5_complex_queries_empty_table: Collecting 100 samples in estimated 5.0012 s (343k iterations)
+Benchmarking e2e/parse_plan/5_complex_queries_empty_table: Analyzing
+e2e/parse_plan/5_complex_queries_empty_table
+                        time:   [13.920 µs 14.023 µs 14.127 µs]
+                        change: [+2.1803% +2.9975% +3.7892%] (p = 0.00 < 0.05)
+                        Performance has regressed.
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high mild
+
+Benchmarking e2e/topn/top10_desc/1000
+Benchmarking e2e/topn/top10_desc/1000: Warming up for 3.0000 s
+Benchmarking e2e/topn/top10_desc/1000: Collecting 100 samples in estimated 5.0103 s (273k iterations)
+Benchmarking e2e/topn/top10_desc/1000: Analyzing
+e2e/topn/top10_desc/1000
+                        time:   [17.991 µs 18.156 µs 18.329 µs]
+                        thrpt:  [54.558 Melem/s 55.080 Melem/s 55.584 Melem/s]
+                 change:
+                        time:   [-1.1373% +0.4607% +1.8553%] (p = 0.57 > 0.05)
+                        thrpt:  [-1.8215% -0.4586% +1.1504%]
+                        No change in performance detected.
+Found 4 outliers among 100 measurements (4.00%)
+  3 (3.00%) high mild
+  1 (1.00%) high severe
+Benchmarking e2e/topn/top100_desc/1000
+Benchmarking e2e/topn/top100_desc/1000: Warming up for 3.0000 s
+Benchmarking e2e/topn/top100_desc/1000: Collecting 100 samples in estimated 5.1470 s (141k iterations)
+Benchmarking e2e/topn/top100_desc/1000: Analyzing
+e2e/topn/top100_desc/1000
+                        time:   [36.006 µs 36.154 µs 36.325 µs]
+                        thrpt:  [27.529 Melem/s 27.659 Melem/s 27.773 Melem/s]
+                 change:
+                        time:   [+8.4518% +9.4110% +10.362%] (p = 0.00 < 0.05)
+                        thrpt:  [-9.3894% -8.6015% -7.7932%]
+                        Performance has regressed.
+Found 7 outliers among 100 measurements (7.00%)
+  1 (1.00%) low mild
+  2 (2.00%) high mild
+  4 (4.00%) high severe
+Benchmarking e2e/topn/top10_asc/1000
+Benchmarking e2e/topn/top10_asc/1000: Warming up for 3.0000 s
+Benchmarking e2e/topn/top10_asc/1000: Collecting 100 samples in estimated 5.0204 s (727k iterations)
+Benchmarking e2e/topn/top10_asc/1000: Analyzing
+e2e/topn/top10_asc/1000 time:   [6.8185 µs 6.8653 µs 6.9139 µs]
+                        thrpt:  [144.64 Melem/s 145.66 Melem/s 146.66 Melem/s]
+                 change:
+                        time:   [+1.5691% +2.5539% +3.5071%] (p = 0.00 < 0.05)
+                        thrpt:  [-3.3883% -2.4903% -1.5449%]
+                        Performance has regressed.
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high mild
+Benchmarking e2e/topn/top10_multi_key/1000
+Benchmarking e2e/topn/top10_multi_key/1000: Warming up for 3.0000 s
+Benchmarking e2e/topn/top10_multi_key/1000: Collecting 100 samples in estimated 5.0243 s (419k iterations)
+Benchmarking e2e/topn/top10_multi_key/1000: Analyzing
+e2e/topn/top10_multi_key/1000
+                        time:   [11.544 µs 11.609 µs 11.679 µs]
+                        thrpt:  [85.624 Melem/s 86.140 Melem/s 86.625 Melem/s]
+                 change:
+                        time:   [-2.6969% -2.0567% -1.3897%] (p = 0.00 < 0.05)
+                        thrpt:  [+1.4093% +2.0999% +2.7716%]
+                        Performance has improved.
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high mild
+Benchmarking e2e/topn/top5_with_offset/1000
+Benchmarking e2e/topn/top5_with_offset/1000: Warming up for 3.0000 s
+Benchmarking e2e/topn/top5_with_offset/1000: Collecting 100 samples in estimated 5.0299 s (258k iterations)
+Benchmarking e2e/topn/top5_with_offset/1000: Analyzing
+e2e/topn/top5_with_offset/1000
+                        time:   [19.325 µs 19.421 µs 19.520 µs]
+                        thrpt:  [51.230 Melem/s 51.490 Melem/s 51.745 Melem/s]
+                 change:
+                        time:   [+2.8232% +3.3463% +3.8486%] (p = 0.00 < 0.05)
+                        thrpt:  [-3.7060% -3.2379% -2.7457%]
+                        Performance has regressed.
+Found 18 outliers among 100 measurements (18.00%)
+  5 (5.00%) low severe
+  2 (2.00%) low mild
+  8 (8.00%) high mild
+  3 (3.00%) high severe
+Benchmarking e2e/topn/top10_desc/10000
+Benchmarking e2e/topn/top10_desc/10000: Warming up for 3.0000 s
+Benchmarking e2e/topn/top10_desc/10000: Collecting 100 samples in estimated 5.1093 s (96k iterations)
+Benchmarking e2e/topn/top10_desc/10000: Analyzing
+e2e/topn/top10_desc/10000
+                        time:   [52.397 µs 52.754 µs 53.175 µs]
+                        thrpt:  [188.06 Melem/s 189.56 Melem/s 190.85 Melem/s]
+                 change:
+                        time:   [-3.1102% -2.3706% -1.5600%] (p = 0.00 < 0.05)
+                        thrpt:  [+1.5847% +2.4281% +3.2100%]
+                        Performance has improved.
+Found 7 outliers among 100 measurements (7.00%)
+  2 (2.00%) high mild
+  5 (5.00%) high severe
+Benchmarking e2e/topn/top100_desc/10000
+Benchmarking e2e/topn/top100_desc/10000: Warming up for 3.0000 s
+Benchmarking e2e/topn/top100_desc/10000: Collecting 100 samples in estimated 5.0720 s (61k iterations)
+Benchmarking e2e/topn/top100_desc/10000: Analyzing
+e2e/topn/top100_desc/10000
+                        time:   [82.201 µs 83.148 µs 84.242 µs]
+                        thrpt:  [118.71 Melem/s 120.27 Melem/s 121.65 Melem/s]
+                 change:
+                        time:   [-1.2919% -0.2274% +0.8125%] (p = 0.67 > 0.05)
+                        thrpt:  [-0.8060% +0.2279% +1.3088%]
+                        No change in performance detected.
+Found 2 outliers among 100 measurements (2.00%)
+  1 (1.00%) high mild
+  1 (1.00%) high severe
+Benchmarking e2e/topn/top10_asc/10000
+Benchmarking e2e/topn/top10_asc/10000: Warming up for 3.0000 s
+Benchmarking e2e/topn/top10_asc/10000: Collecting 100 samples in estimated 5.0595 s (152k iterations)
+Benchmarking e2e/topn/top10_asc/10000: Analyzing
+e2e/topn/top10_asc/10000
+                        time:   [33.661 µs 33.861 µs 34.056 µs]
+                        thrpt:  [293.63 Melem/s 295.33 Melem/s 297.08 Melem/s]
+                 change:
+                        time:   [-3.0569% -2.1957% -1.4191%] (p = 0.00 < 0.05)
+                        thrpt:  [+1.4396% +2.2450% +3.1533%]
+                        Performance has improved.
+Found 4 outliers among 100 measurements (4.00%)
+  4 (4.00%) high mild
+Benchmarking e2e/topn/top10_multi_key/10000
+Benchmarking e2e/topn/top10_multi_key/10000: Warming up for 3.0000 s
+Benchmarking e2e/topn/top10_multi_key/10000: Collecting 100 samples in estimated 5.2086 s (106k iterations)
+Benchmarking e2e/topn/top10_multi_key/10000: Analyzing
+e2e/topn/top10_multi_key/10000
+                        time:   [49.998 µs 50.461 µs 50.932 µs]
+                        thrpt:  [196.34 Melem/s 198.17 Melem/s 200.01 Melem/s]
+                 change:
+                        time:   [-2.9266% -1.4673% -0.1985%] (p = 0.03 < 0.05)
+                        thrpt:  [+0.1989% +1.4892% +3.0148%]
+                        Change within noise threshold.
+Found 5 outliers among 100 measurements (5.00%)
+  4 (4.00%) high mild
+  1 (1.00%) high severe
+Benchmarking e2e/topn/top5_with_offset/10000
+Benchmarking e2e/topn/top5_with_offset/10000: Warming up for 3.0000 s
+Benchmarking e2e/topn/top5_with_offset/10000: Collecting 100 samples in estimated 5.0506 s (91k iterations)
+Benchmarking e2e/topn/top5_with_offset/10000: Analyzing
+e2e/topn/top5_with_offset/10000
+                        time:   [54.978 µs 55.346 µs 55.758 µs]
+                        thrpt:  [179.34 Melem/s 180.68 Melem/s 181.89 Melem/s]
+                 change:
+                        time:   [-1.8411% -0.9780% -0.2750%] (p = 0.01 < 0.05)
+                        thrpt:  [+0.2757% +0.9877% +1.8757%]
+                        Change within noise threshold.
+Found 3 outliers among 100 measurements (3.00%)
+  2 (2.00%) high mild
+  1 (1.00%) high severe
+
+Benchmarking e2e/multi_agg/5_aggs/1000
+Benchmarking e2e/multi_agg/5_aggs/1000: Warming up for 3.0000 s
+Benchmarking e2e/multi_agg/5_aggs/1000: Collecting 100 samples in estimated 5.0091 s (1.4M iterations)
+Benchmarking e2e/multi_agg/5_aggs/1000: Analyzing
+e2e/multi_agg/5_aggs/1000
+                        time:   [3.6691 µs 3.7043 µs 3.7391 µs]
+                        thrpt:  [267.44 Melem/s 269.96 Melem/s 272.55 Melem/s]
+                 change:
+                        time:   [-50.254% -49.394% -48.651%] (p = 0.00 < 0.05)
+                        thrpt:  [+94.746% +97.605% +101.02%]
+                        Performance has improved.
+Found 2 outliers among 100 measurements (2.00%)
+  2 (2.00%) high mild
+Benchmarking e2e/multi_agg/count_sum_by_status/1000
+Benchmarking e2e/multi_agg/count_sum_by_status/1000: Warming up for 3.0000 s
+Benchmarking e2e/multi_agg/count_sum_by_status/1000: Collecting 100 samples in estimated 5.0251 s (374k iterations)
+Benchmarking e2e/multi_agg/count_sum_by_status/1000: Analyzing
+e2e/multi_agg/count_sum_by_status/1000
+                        time:   [13.068 µs 13.177 µs 13.294 µs]
+                        thrpt:  [75.221 Melem/s 75.888 Melem/s 76.520 Melem/s]
+                 change:
+                        time:   [-5.9376% -4.9785% -4.0355%] (p = 0.00 < 0.05)
+                        thrpt:  [+4.2052% +5.2393% +6.3124%]
+                        Performance has improved.
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high severe
+Benchmarking e2e/multi_agg/stddev_variance/1000
+Benchmarking e2e/multi_agg/stddev_variance/1000: Warming up for 3.0000 s
+Benchmarking e2e/multi_agg/stddev_variance/1000: Collecting 100 samples in estimated 5.0019 s (273k iterations)
+Benchmarking e2e/multi_agg/stddev_variance/1000: Analyzing
+e2e/multi_agg/stddev_variance/1000
+                        time:   [18.180 µs 18.364 µs 18.555 µs]
+                        thrpt:  [53.894 Melem/s 54.455 Melem/s 55.006 Melem/s]
+                 change:
+                        time:   [+12.486% +13.617% +14.780%] (p = 0.00 < 0.05)
+                        thrpt:  [-12.876% -11.985% -11.100%]
+                        Performance has regressed.
+Found 13 outliers among 100 measurements (13.00%)
+  9 (9.00%) low mild
+  3 (3.00%) high mild
+  1 (1.00%) high severe
+Benchmarking e2e/multi_agg/approx_cd_p99/1000
+Benchmarking e2e/multi_agg/approx_cd_p99/1000: Warming up for 3.0000 s
+Benchmarking e2e/multi_agg/approx_cd_p99/1000: Collecting 100 samples in estimated 5.0291 s (177k iterations)
+Benchmarking e2e/multi_agg/approx_cd_p99/1000: Analyzing
+e2e/multi_agg/approx_cd_p99/1000
+                        time:   [28.434 µs 28.747 µs 29.061 µs]
+                        thrpt:  [34.411 Melem/s 34.786 Melem/s 35.170 Melem/s]
+                 change:
+                        time:   [+2.9137% +4.7949% +6.4677%] (p = 0.00 < 0.05)
+                        thrpt:  [-6.0748% -4.5755% -2.8312%]
+                        Performance has regressed.
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high severe
+Benchmarking e2e/multi_agg/5_aggs/10000
+Benchmarking e2e/multi_agg/5_aggs/10000: Warming up for 3.0000 s
+Benchmarking e2e/multi_agg/5_aggs/10000: Collecting 100 samples in estimated 5.0195 s (687k iterations)
+Benchmarking e2e/multi_agg/5_aggs/10000: Analyzing
+e2e/multi_agg/5_aggs/10000
+                        time:   [7.0448 µs 7.1118 µs 7.1898 µs]
+                        thrpt:  [1.3909 Gelem/s 1.4061 Gelem/s 1.4195 Gelem/s]
+                 change:
+                        time:   [-77.444% -77.150% -76.715%] (p = 0.00 < 0.05)
+                        thrpt:  [+329.45% +337.64% +343.35%]
+                        Performance has improved.
+Found 2 outliers among 100 measurements (2.00%)
+  2 (2.00%) high severe
+Benchmarking e2e/multi_agg/count_sum_by_status/10000
+Benchmarking e2e/multi_agg/count_sum_by_status/10000: Warming up for 3.0000 s
+Benchmarking e2e/multi_agg/count_sum_by_status/10000: Collecting 100 samples in estimated 5.1907 s (56k iterations)
+Benchmarking e2e/multi_agg/count_sum_by_status/10000: Analyzing
+e2e/multi_agg/count_sum_by_status/10000
+                        time:   [92.148 µs 93.146 µs 94.197 µs]
+                        thrpt:  [106.16 Melem/s 107.36 Melem/s 108.52 Melem/s]
+                 change:
+                        time:   [-6.7490% -6.0188% -5.2124%] (p = 0.00 < 0.05)
+                        thrpt:  [+5.4990% +6.4043% +7.2374%]
+                        Performance has improved.
+Found 13 outliers among 100 measurements (13.00%)
+  1 (1.00%) low severe
+  2 (2.00%) low mild
+  3 (3.00%) high mild
+  7 (7.00%) high severe
+Benchmarking e2e/multi_agg/stddev_variance/10000
+Benchmarking e2e/multi_agg/stddev_variance/10000: Warming up for 3.0000 s
+Benchmarking e2e/multi_agg/stddev_variance/10000: Collecting 100 samples in estimated 5.3003 s (35k iterations)
+Benchmarking e2e/multi_agg/stddev_variance/10000: Analyzing
+e2e/multi_agg/stddev_variance/10000
+                        time:   [154.87 µs 156.06 µs 157.21 µs]
+                        thrpt:  [63.608 Melem/s 64.079 Melem/s 64.571 Melem/s]
+                 change:
+                        time:   [+12.568% +13.440% +14.250%] (p = 0.00 < 0.05)
+                        thrpt:  [-12.473% -11.848% -11.165%]
+                        Performance has regressed.
+Found 4 outliers among 100 measurements (4.00%)
+  2 (2.00%) low mild
+  1 (1.00%) high mild
+  1 (1.00%) high severe
+Benchmarking e2e/multi_agg/approx_cd_p99/10000
+Benchmarking e2e/multi_agg/approx_cd_p99/10000: Warming up for 3.0000 s
+Benchmarking e2e/multi_agg/approx_cd_p99/10000: Collecting 100 samples in estimated 5.7481 s (20k iterations)
+Benchmarking e2e/multi_agg/approx_cd_p99/10000: Analyzing
+e2e/multi_agg/approx_cd_p99/10000
+                        time:   [276.92 µs 279.12 µs 281.81 µs]
+                        thrpt:  [35.485 Melem/s 35.827 Melem/s 36.111 Melem/s]
+                 change:
+                        time:   [+0.6872% +1.6944% +2.7387%] (p = 0.00 < 0.05)
+                        thrpt:  [-2.6657% -1.6662% -0.6825%]
+                        Change within noise threshold.
+Found 6 outliers among 100 measurements (6.00%)
+  3 (3.00%) high mild
+  3 (3.00%) high severe
+
+Benchmarking e2e/window/row_number/1000
+Benchmarking e2e/window/row_number/1000: Warming up for 3.0000 s
+Benchmarking e2e/window/row_number/1000: Collecting 100 samples in estimated 5.0066 s (3.2M iterations)
+Benchmarking e2e/window/row_number/1000: Analyzing
+e2e/window/row_number/1000
+                        time:   [1.5407 µs 1.5622 µs 1.5900 µs]
+                        thrpt:  [628.95 Melem/s 640.11 Melem/s 649.05 Melem/s]
+                 change:
+                        time:   [+1.2079% +2.2600% +3.4360%] (p = 0.00 < 0.05)
+                        thrpt:  [-3.3219% -2.2101% -1.1934%]
+                        Performance has regressed.
+Found 8 outliers among 100 measurements (8.00%)
+  4 (4.00%) low mild
+  3 (3.00%) high mild
+  1 (1.00%) high severe
+Benchmarking e2e/window/rank_by_partition/1000
+Benchmarking e2e/window/rank_by_partition/1000: Warming up for 3.0000 s
+Benchmarking e2e/window/rank_by_partition/1000: Collecting 100 samples in estimated 5.0022 s (2.6M iterations)
+Benchmarking e2e/window/rank_by_partition/1000: Analyzing
+e2e/window/rank_by_partition/1000
+                        time:   [1.8791 µs 1.8922 µs 1.9041 µs]
+                        thrpt:  [525.17 Melem/s 528.47 Melem/s 532.16 Melem/s]
+                 change:
+                        time:   [+1.4218% +2.4687% +3.4572%] (p = 0.00 < 0.05)
+                        thrpt:  [-3.3416% -2.4092% -1.4019%]
+                        Performance has regressed.
+Benchmarking e2e/window/row_number/10000
+Benchmarking e2e/window/row_number/10000: Warming up for 3.0000 s
+Benchmarking e2e/window/row_number/10000: Collecting 100 samples in estimated 5.0018 s (3.4M iterations)
+Benchmarking e2e/window/row_number/10000: Analyzing
+e2e/window/row_number/10000
+                        time:   [1.5017 µs 1.5165 µs 1.5344 µs]
+                        thrpt:  [6.5173 Gelem/s 6.5939 Gelem/s 6.6590 Gelem/s]
+                 change:
+                        time:   [-0.4938% +0.4605% +1.3931%] (p = 0.35 > 0.05)
+                        thrpt:  [-1.3739% -0.4583% +0.4962%]
+                        No change in performance detected.
+Found 17 outliers among 100 measurements (17.00%)
+  1 (1.00%) low mild
+  15 (15.00%) high mild
+  1 (1.00%) high severe
+Benchmarking e2e/window/rank_by_partition/10000
+Benchmarking e2e/window/rank_by_partition/10000: Warming up for 3.0000 s
+Benchmarking e2e/window/rank_by_partition/10000: Collecting 100 samples in estimated 5.0016 s (2.6M iterations)
+Benchmarking e2e/window/rank_by_partition/10000: Analyzing
+e2e/window/rank_by_partition/10000
+                        time:   [1.8746 µs 1.8858 µs 1.8965 µs]
+                        thrpt:  [5.2730 Gelem/s 5.3028 Gelem/s 5.3344 Gelem/s]
+                 change:
+                        time:   [+3.5771% +4.4151% +5.2818%] (p = 0.00 < 0.05)
+                        thrpt:  [-5.0168% -4.2284% -3.4535%]
+                        Performance has regressed.
+Found 16 outliers among 100 measurements (16.00%)
+  7 (7.00%) low severe
+  5 (5.00%) low mild
+  2 (2.00%) high mild
+  2 (2.00%) high severe
+
+Benchmarking e2e/scalar/abs_filter/1000
+Benchmarking e2e/scalar/abs_filter/1000: Warming up for 3.0000 s
+Benchmarking e2e/scalar/abs_filter/1000: Collecting 100 samples in estimated 5.0075 s (2.9M iterations)
+Benchmarking e2e/scalar/abs_filter/1000: Analyzing
+e2e/scalar/abs_filter/1000
+                        time:   [1.7323 µs 1.7470 µs 1.7641 µs]
+                        thrpt:  [566.87 Melem/s 572.40 Melem/s 577.28 Melem/s]
+                 change:
+                        time:   [+3.4106% +5.0084% +6.6328%] (p = 0.00 < 0.05)
+                        thrpt:  [-6.2202% -4.7695% -3.2981%]
+                        Performance has regressed.
+Found 8 outliers among 100 measurements (8.00%)
+  1 (1.00%) high mild
+  7 (7.00%) high severe
+Benchmarking e2e/scalar/sum_positive/1000
+Benchmarking e2e/scalar/sum_positive/1000: Warming up for 3.0000 s
+Benchmarking e2e/scalar/sum_positive/1000: Collecting 100 samples in estimated 5.0277 s (677k iterations)
+Benchmarking e2e/scalar/sum_positive/1000: Analyzing
+e2e/scalar/sum_positive/1000
+                        time:   [7.4093 µs 7.4886 µs 7.5806 µs]
+                        thrpt:  [131.92 Melem/s 133.54 Melem/s 134.96 Melem/s]
+                 change:
+                        time:   [+5.9888% +7.3205% +8.7682%] (p = 0.00 < 0.05)
+                        thrpt:  [-8.0614% -6.8212% -5.6504%]
+                        Performance has regressed.
+Found 2 outliers among 100 measurements (2.00%)
+  2 (2.00%) high severe
+Benchmarking e2e/scalar/count_not_eq/1000
+Benchmarking e2e/scalar/count_not_eq/1000: Warming up for 3.0000 s
+Benchmarking e2e/scalar/count_not_eq/1000: Collecting 100 samples in estimated 5.0051 s (571k iterations)
+Benchmarking e2e/scalar/count_not_eq/1000: Analyzing
+e2e/scalar/count_not_eq/1000
+                        time:   [8.2490 µs 8.3145 µs 8.3859 µs]
+                        thrpt:  [119.25 Melem/s 120.27 Melem/s 121.23 Melem/s]
+                 change:
+                        time:   [+2.4873% +3.6388% +4.9036%] (p = 0.00 < 0.05)
+                        thrpt:  [-4.6744% -3.5111% -2.4270%]
+                        Performance has regressed.
+Found 3 outliers among 100 measurements (3.00%)
+  1 (1.00%) high mild
+  2 (2.00%) high severe
+Benchmarking e2e/scalar/abs_filter/10000
+Benchmarking e2e/scalar/abs_filter/10000: Warming up for 3.0000 s
+Benchmarking e2e/scalar/abs_filter/10000: Collecting 100 samples in estimated 5.0065 s (2.9M iterations)

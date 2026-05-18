@@ -1,0 +1,1227 @@
+{
+  "metadata": {
+    "scales": [
+      1000,
+      10000,
+      100000
+    ],
+    "iterations": 5
+  },
+  "results": [
+    {
+      "query": "Q01_count_star",
+      "sql": "SELECT COUNT(*) FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 0.01385500218020752,
+        "p95_ms": 0.019082999642705545,
+        "min_ms": 0.012282998795853928,
+        "mean_ms": 0.014819200441706926,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 2.074184998491546,
+        "p95_ms": 2.432486999168759,
+        "min_ms": 1.5332309994846582,
+        "mean_ms": 2.055709400156047,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.1119699991249945,
+        "p95_ms": 0.22270100089372136,
+        "min_ms": 0.08898599844542332,
+        "mean_ms": 0.13138959984644316,
+        "query_memory_kb": 0
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q02_sum_amount",
+      "sql": "SELECT SUM(amount) FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 0.11807400005636737,
+        "p95_ms": 0.1225259984494187,
+        "min_ms": 0.1166260008176323,
+        "mean_ms": 0.11893219998455606,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 1.5419880000990815,
+        "p95_ms": 2.6410360005684197,
+        "min_ms": 1.1223770015931223,
+        "mean_ms": 1.6898136003874242,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.2669540008355398,
+        "p95_ms": 0.533203001396032,
+        "min_ms": 0.21220100097707473,
+        "mean_ms": 0.30294100142782554,
+        "query_memory_kb": 0
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q03_avg_level",
+      "sql": "SELECT AVG(level) FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 0.21606999871437438,
+        "p95_ms": 0.2328650007257238,
+        "min_ms": 0.20150300042587332,
+        "mean_ms": 0.2155689988285303,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 1.488546000473434,
+        "p95_ms": 1.9527279982867185,
+        "min_ms": 1.2876619985036086,
+        "mean_ms": 1.5737024004920386,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.2278989995829761,
+        "p95_ms": 0.28709099933621474,
+        "min_ms": 0.20195700199110433,
+        "mean_ms": 0.23997620010050014,
+        "query_memory_kb": 0
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q04_min_max_amount",
+      "sql": "SELECT MIN(amount) AS mn, MAX(amount) AS mx FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 0.3919320006389171,
+        "p95_ms": 0.4071830007887911,
+        "min_ms": 0.3783749998547137,
+        "mean_ms": 0.3899560011632275,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 3.0710739993082825,
+        "p95_ms": 3.5716769998543896,
+        "min_ms": 2.6613619993440807,
+        "mean_ms": 3.099554199434351,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.8778829978837166,
+        "p95_ms": 1.780930000677472,
+        "min_ms": 0.7132989994715899,
+        "mean_ms": 1.0114027994859498,
+        "query_memory_kb": 0
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q05_count_eq_filter",
+      "sql": "SELECT COUNT(*) FROM events WHERE status = 1",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 0.18823600112227723,
+        "p95_ms": 0.23755599977448583,
+        "min_ms": 0.18399600230623037,
+        "mean_ms": 0.20411860168678686,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 1.6047089993662667,
+        "p95_ms": 2.438748000713531,
+        "min_ms": 1.3894300027459394,
+        "mean_ms": 1.8305040008272044,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.9048339998116717,
+        "p95_ms": 1.1412489984650165,
+        "min_ms": 0.5951710008957889,
+        "mean_ms": 0.8861237998644356,
+        "query_memory_kb": 0
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q06_sum_range_filter",
+      "sql": "SELECT SUM(amount) FROM events WHERE level > 500",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 0.17668600048637018,
+        "p95_ms": 0.2455989997542929,
+        "min_ms": 0.17127099999925122,
+        "mean_ms": 0.1966201998584438,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 1.388499000313459,
+        "p95_ms": 1.6032609964895528,
+        "min_ms": 1.2943139990966301,
+        "mean_ms": 1.418955999542959,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.8425259984505828,
+        "p95_ms": 1.1962409989791922,
+        "min_ms": 0.5166849987290334,
+        "mean_ms": 0.8426455991866533,
+        "query_memory_kb": 0
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q07_count_compound",
+      "sql": "SELECT COUNT(*) FROM events WHERE country = 3 AND level > 200",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 0.16859500101418234,
+        "p95_ms": 0.1691229990683496,
+        "min_ms": 0.15531000099144876,
+        "mean_ms": 0.1658387998759281,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 2.4000910016184207,
+        "p95_ms": 3.8433459994848818,
+        "min_ms": 2.080683996609878,
+        "mean_ms": 2.56721919940901,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.8480319993395824,
+        "p95_ms": 1.4072770027269144,
+        "min_ms": 0.625100001343526,
+        "mean_ms": 0.8932876000471879,
+        "query_memory_kb": 0
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q08_avg_filtered",
+      "sql": "SELECT AVG(amount) FROM events WHERE user_id < 1000",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 0.16521299767191522,
+        "p95_ms": 0.20860500080743805,
+        "min_ms": 0.16056099775596522,
+        "mean_ms": 0.17600959981791675,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 1.7531449993839487,
+        "p95_ms": 1.8213150033261627,
+        "min_ms": 1.4526949998980854,
+        "mean_ms": 1.6938860011578072,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.5216320023464505,
+        "p95_ms": 1.6753439995227382,
+        "min_ms": 0.3984360009781085,
+        "mean_ms": 0.7207980008388404,
+        "query_memory_kb": 0
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q09_group_low_card",
+      "sql": "SELECT status, COUNT(*) FROM events GROUP BY status",
+      "category": "group_by",
+      "sqlite": {
+        "median_ms": 0.3570400003809482,
+        "p95_ms": 0.3598219991545193,
+        "min_ms": 0.3397519976715557,
+        "mean_ms": 0.3510657996230293,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 1.950268000655342,
+        "p95_ms": 3.3533460009493865,
+        "min_ms": 1.5779109999130014,
+        "mean_ms": 2.242102800664725,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 3.848404001473682,
+        "p95_ms": 4.848348999075824,
+        "min_ms": 2.9570960032287985,
+        "mean_ms": 3.97046220023185,
+        "query_memory_kb": 256
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q10_group_sum",
+      "sql": "SELECT country, SUM(amount) FROM events GROUP BY country",
+      "category": "group_by",
+      "sqlite": {
+        "median_ms": 0.46007600030861795,
+        "p95_ms": 0.5335679998097476,
+        "min_ms": 0.42232900159433484,
+        "mean_ms": 0.47322139944299124,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 1.5279610015568323,
+        "p95_ms": 2.6315430004615337,
+        "min_ms": 0.9991830011131242,
+        "mean_ms": 1.6568984006880783,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 4.035976999148261,
+        "p95_ms": 13.455588999931933,
+        "min_ms": 2.524124000046868,
+        "mean_ms": 5.689593799615977,
+        "query_memory_kb": 128
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q11_group_two_cols",
+      "sql": "SELECT status, country, AVG(level) FROM events GROUP BY status, country",
+      "category": "group_by",
+      "sqlite": {
+        "median_ms": 0.7646319972991478,
+        "p95_ms": 0.9440369976800866,
+        "min_ms": 0.74894100180245,
+        "mean_ms": 0.7970201993884984,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 1.5424019984493498,
+        "p95_ms": 2.0176149992039427,
+        "min_ms": 1.2840380004490726,
+        "mean_ms": 1.6185763997782487,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 4.339766997873085,
+        "p95_ms": 4.825125000934349,
+        "min_ms": 3.558236003300408,
+        "mean_ms": 4.222522600321099,
+        "query_memory_kb": 256
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q13_group_filtered",
+      "sql": "SELECT country, SUM(amount) FROM events WHERE status = 0 GROUP BY country",
+      "category": "group_by_filter",
+      "sqlite": {
+        "median_ms": 0.29374899895628914,
+        "p95_ms": 0.3197090009052772,
+        "min_ms": 0.2842960020643659,
+        "mean_ms": 0.295975601329701,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 2.032166001299629,
+        "p95_ms": 2.865989998099394,
+        "min_ms": 1.8088120013999287,
+        "mean_ms": 2.2219578007934615,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 1.3173980005376507,
+        "p95_ms": 1.9051719973504078,
+        "min_ms": 1.1031159992853645,
+        "mean_ms": 1.3971105989185162,
+        "query_memory_kb": 0
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q14_group_filtered2",
+      "sql": "SELECT status, AVG(level) FROM events WHERE level > 500 GROUP BY status",
+      "category": "group_by_filter",
+      "sqlite": {
+        "median_ms": 0.375004001398338,
+        "p95_ms": 0.5051789994467981,
+        "min_ms": 0.3385599993634969,
+        "mean_ms": 0.3984189999755472,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 2.190590999816777,
+        "p95_ms": 2.8657700022449717,
+        "min_ms": 1.676530999247916,
+        "mean_ms": 2.216939000209095,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.9021750011015683,
+        "p95_ms": 1.454847999411868,
+        "min_ms": 0.6527869991259649,
+        "mean_ms": 0.9552391995384824,
+        "query_memory_kb": 0
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q15_top10",
+      "sql": "SELECT * FROM events ORDER BY amount DESC LIMIT 10",
+      "category": "order_limit",
+      "sqlite": {
+        "median_ms": 0.3138470019621309,
+        "p95_ms": 0.37597100163111463,
+        "min_ms": 0.2592230011941865,
+        "mean_ms": 0.3191066010913346,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 6.467889998020837,
+        "p95_ms": 11.658100000204286,
+        "min_ms": 5.08988900037366,
+        "mean_ms": 7.180379799683578,
+        "query_memory_kb": 256
+      },
+      "polars": {
+        "median_ms": 3.6127169987594243,
+        "p95_ms": 4.5151279991841875,
+        "min_ms": 0.716307000402594,
+        "mean_ms": 2.711011399514973,
+        "query_memory_kb": 0
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q16_group_top5",
+      "sql": "SELECT country, SUM(amount) as total FROM events GROUP BY country ORDER BY total DESC LIMIT 5",
+      "category": "order_limit",
+      "sqlite": {
+        "median_ms": 0.7696679967921227,
+        "p95_ms": 4.219592003209982,
+        "min_ms": 0.630173999525141,
+        "mean_ms": 1.8843293997633737,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 3.4842559980461374,
+        "p95_ms": 4.244539999490371,
+        "min_ms": 2.755528999841772,
+        "mean_ms": 3.481782199378358,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 8.843981002428336,
+        "p95_ms": 18.6950089992024,
+        "min_ms": 4.081234001205303,
+        "mean_ms": 9.725999400689034,
+        "query_memory_kb": 128
+      },
+      "scale": 1000
+    },
+    {
+      "query": "Q01_count_star",
+      "sql": "SELECT COUNT(*) FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 0.003983001079177484,
+        "p95_ms": 0.004785000783158466,
+        "min_ms": 0.003326000296510756,
+        "mean_ms": 0.003971999831264839,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.20647500059567392,
+        "p95_ms": 0.26523900305619463,
+        "min_ms": 0.19582700042519718,
+        "mean_ms": 0.22378000066964887,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.02754700108198449,
+        "p95_ms": 0.03823600127361715,
+        "min_ms": 0.025780998839763924,
+        "mean_ms": 0.02987160041811876,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q02_sum_amount",
+      "sql": "SELECT SUM(amount) FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 0.32098199881147593,
+        "p95_ms": 0.34403999961796217,
+        "min_ms": 0.31241999749909155,
+        "mean_ms": 0.3270932000305038,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.5064289980509784,
+        "p95_ms": 0.5232439980318304,
+        "min_ms": 0.46273599946289323,
+        "mean_ms": 0.501661999442149,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.03881199882016517,
+        "p95_ms": 0.055410000641131774,
+        "min_ms": 0.029705002816626802,
+        "mean_ms": 0.03953199993702583,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q03_avg_level",
+      "sql": "SELECT AVG(level) FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 0.2837310021277517,
+        "p95_ms": 0.3577190000214614,
+        "min_ms": 0.28036299772793427,
+        "mean_ms": 0.29845960016245954,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.2933430005214177,
+        "p95_ms": 0.8450709974567872,
+        "min_ms": 0.2425720012979582,
+        "mean_ms": 0.40060460014501587,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.06507400030386634,
+        "p95_ms": 0.07973999890964478,
+        "min_ms": 0.05781200161436573,
+        "mean_ms": 0.06708020009682514,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q04_min_max_amount",
+      "sql": "SELECT MIN(amount) AS mn, MAX(amount) AS mx FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 0.4643339998438023,
+        "p95_ms": 0.4821250004169997,
+        "min_ms": 0.4582799992931541,
+        "mean_ms": 0.4661537997890264,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.31629800287191756,
+        "p95_ms": 0.4851810008403845,
+        "min_ms": 0.29229199935798533,
+        "mean_ms": 0.3509134010528214,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.21221099814283662,
+        "p95_ms": 0.25394600015715696,
+        "min_ms": 0.14137600010144524,
+        "mean_ms": 0.2097991993650794,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q05_count_eq_filter",
+      "sql": "SELECT COUNT(*) FROM events WHERE status = 1",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 0.3328200000396464,
+        "p95_ms": 0.3564949984138366,
+        "min_ms": 0.3279170014138799,
+        "mean_ms": 0.33763800020096824,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.41162499837810174,
+        "p95_ms": 0.41578099990147166,
+        "min_ms": 0.28466400181059726,
+        "mean_ms": 0.38067219938966446,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.18480400103726424,
+        "p95_ms": 0.2024990026257001,
+        "min_ms": 0.08696399891050532,
+        "mean_ms": 0.1572326000314206,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q06_sum_range_filter",
+      "sql": "SELECT SUM(amount) FROM events WHERE level > 500",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 0.41317899740533903,
+        "p95_ms": 0.4167459992459044,
+        "min_ms": 0.4032140022900421,
+        "mean_ms": 0.41065719997277483,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.29636700128321536,
+        "p95_ms": 0.4144319973420352,
+        "min_ms": 0.2774210006464273,
+        "mean_ms": 0.3130680001049768,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.10707700130296871,
+        "p95_ms": 0.1205100015795324,
+        "min_ms": 0.0830590033729095,
+        "mean_ms": 0.10083960078191012,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q07_count_compound",
+      "sql": "SELECT COUNT(*) FROM events WHERE country = 3 AND level > 200",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 0.3398810004000552,
+        "p95_ms": 0.4669560003094375,
+        "min_ms": 0.32148500031325966,
+        "mean_ms": 0.3832014001091011,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.5872229994565714,
+        "p95_ms": 0.6317320003290661,
+        "min_ms": 0.5813120005768724,
+        "mean_ms": 0.5977530003292486,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.25161400117212906,
+        "p95_ms": 0.27392900301492773,
+        "min_ms": 0.18425500093144365,
+        "mean_ms": 0.2401066005404573,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q08_avg_filtered",
+      "sql": "SELECT AVG(amount) FROM events WHERE user_id < 1000",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 0.37448599687195383,
+        "p95_ms": 0.38438800038420595,
+        "min_ms": 0.3726739996636752,
+        "mean_ms": 0.3765353998460341,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.34878299993579276,
+        "p95_ms": 0.3766840018215589,
+        "min_ms": 0.3073269981541671,
+        "mean_ms": 0.34697900046012364,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.1077819979400374,
+        "p95_ms": 0.1585630016052164,
+        "min_ms": 0.09117399895330891,
+        "mean_ms": 0.11279319951427169,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q09_group_low_card",
+      "sql": "SELECT status, COUNT(*) FROM events GROUP BY status",
+      "category": "group_by",
+      "sqlite": {
+        "median_ms": 1.9619249978859443,
+        "p95_ms": 2.083756000502035,
+        "min_ms": 1.929938000102993,
+        "mean_ms": 1.9765654004004318,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.4092439994565211,
+        "p95_ms": 0.5355189969122875,
+        "min_ms": 0.3312480002932716,
+        "mean_ms": 0.4131503992539365,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.9727710021252278,
+        "p95_ms": 1.0753299975476693,
+        "min_ms": 0.8928829993237741,
+        "mean_ms": 0.9790256000997033,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q10_group_sum",
+      "sql": "SELECT country, SUM(amount) FROM events GROUP BY country",
+      "category": "group_by",
+      "sqlite": {
+        "median_ms": 2.758763999736402,
+        "p95_ms": 2.813864997733617,
+        "min_ms": 2.673393999430118,
+        "mean_ms": 2.7475029994093347,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.49962399862124585,
+        "p95_ms": 0.547965999430744,
+        "min_ms": 0.4608899980667047,
+        "mean_ms": 0.4990099994756747,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.8319100015796721,
+        "p95_ms": 0.8688560010341462,
+        "min_ms": 0.8149200002662838,
+        "mean_ms": 0.8364084009372164,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q11_group_two_cols",
+      "sql": "SELECT status, country, AVG(level) FROM events GROUP BY status, country",
+      "category": "group_by",
+      "sqlite": {
+        "median_ms": 5.006370000046445,
+        "p95_ms": 5.028740000852849,
+        "min_ms": 4.857859999901848,
+        "mean_ms": 4.982355199899757,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.5568000015045982,
+        "p95_ms": 0.6132920025265776,
+        "min_ms": 0.5357749978429638,
+        "mean_ms": 0.5718562002584804,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 1.1926340011996217,
+        "p95_ms": 1.2479329998313915,
+        "min_ms": 1.169069997558836,
+        "mean_ms": 1.2082303997885901,
+        "query_memory_kb": 128
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q13_group_filtered",
+      "sql": "SELECT country, SUM(amount) FROM events WHERE status = 0 GROUP BY country",
+      "category": "group_by_filter",
+      "sqlite": {
+        "median_ms": 0.8590539982833434,
+        "p95_ms": 0.9065800004464108,
+        "min_ms": 0.8430359994235914,
+        "mean_ms": 0.8731863992579747,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.3958000015700236,
+        "p95_ms": 0.5718169995816424,
+        "min_ms": 0.37581500146188773,
+        "mean_ms": 0.4283690002921503,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 1.0976689991366584,
+        "p95_ms": 1.212717001180863,
+        "min_ms": 0.9253019998141099,
+        "mean_ms": 1.0714452000684105,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q14_group_filtered2",
+      "sql": "SELECT status, AVG(level) FROM events WHERE level > 500 GROUP BY status",
+      "category": "group_by_filter",
+      "sqlite": {
+        "median_ms": 1.3249040021037217,
+        "p95_ms": 1.3533960009226575,
+        "min_ms": 1.3182429975131527,
+        "mean_ms": 1.332407599693397,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.44719200013787486,
+        "p95_ms": 0.47524799811071716,
+        "min_ms": 0.40820499998517334,
+        "mean_ms": 0.4426771993166767,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 1.1108469989267178,
+        "p95_ms": 1.2342549998720642,
+        "min_ms": 0.990692999039311,
+        "mean_ms": 1.0949017989332788,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q15_top10",
+      "sql": "SELECT * FROM events ORDER BY amount DESC LIMIT 10",
+      "category": "order_limit",
+      "sqlite": {
+        "median_ms": 0.6960270002309699,
+        "p95_ms": 0.7003339997027069,
+        "min_ms": 0.6851590005680919,
+        "mean_ms": 0.6936614001460839,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 2.0158029983576853,
+        "p95_ms": 2.184605000365991,
+        "min_ms": 1.886590998765314,
+        "mean_ms": 2.011361999757355,
+        "query_memory_kb": 132
+      },
+      "polars": {
+        "median_ms": 0.4539620022114832,
+        "p95_ms": 0.4694400013249833,
+        "min_ms": 0.41599500036682,
+        "mean_ms": 0.44775900096283294,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q16_group_top5",
+      "sql": "SELECT country, SUM(amount) as total FROM events GROUP BY country ORDER BY total DESC LIMIT 5",
+      "category": "order_limit",
+      "sqlite": {
+        "median_ms": 2.577881001343485,
+        "p95_ms": 2.6459639993845485,
+        "min_ms": 2.5356279984407593,
+        "mean_ms": 2.5876439998683054,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.5747619979956653,
+        "p95_ms": 0.6814680018578656,
+        "min_ms": 0.5329930027073715,
+        "mean_ms": 0.5865622006240301,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.9741360008774791,
+        "p95_ms": 1.3577909994637594,
+        "min_ms": 0.9413279985892586,
+        "mean_ms": 1.0862782000913285,
+        "query_memory_kb": 0
+      },
+      "scale": 10000
+    },
+    {
+      "query": "Q01_count_star",
+      "sql": "SELECT COUNT(*) FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 0.018094000552082434,
+        "p95_ms": 0.020409002900123596,
+        "min_ms": 0.016521000361535698,
+        "mean_ms": 0.01843880017986521,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.18830299813998863,
+        "p95_ms": 0.2341899999009911,
+        "min_ms": 0.14773200018680654,
+        "mean_ms": 0.18999619933310896,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.028160997317172587,
+        "p95_ms": 0.03873999958159402,
+        "min_ms": 0.021636002202285454,
+        "mean_ms": 0.029054600599920377,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q02_sum_amount",
+      "sql": "SELECT SUM(amount) FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 3.0778159998590127,
+        "p95_ms": 3.195356999640353,
+        "min_ms": 2.9544019998866133,
+        "mean_ms": 3.0636375995527487,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.30539100043824874,
+        "p95_ms": 0.319222999678459,
+        "min_ms": 0.2734600020630751,
+        "mean_ms": 0.30198640015441924,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.2950910020445008,
+        "p95_ms": 0.33124100082204677,
+        "min_ms": 0.23908799994387664,
+        "mean_ms": 0.28224840061739087,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q03_avg_level",
+      "sql": "SELECT AVG(level) FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 2.6637379996827804,
+        "p95_ms": 2.6869510002143215,
+        "min_ms": 2.6159509980061557,
+        "mean_ms": 2.6557101991784293,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.31736999881104566,
+        "p95_ms": 0.33113099925685674,
+        "min_ms": 0.3021480006282218,
+        "mean_ms": 0.3161144006298855,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.06412199945771135,
+        "p95_ms": 0.06971400216571055,
+        "min_ms": 0.05608100036624819,
+        "mean_ms": 0.06226780024007894,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q04_min_max_amount",
+      "sql": "SELECT MIN(amount) AS mn, MAX(amount) AS mx FROM events",
+      "category": "full_scan",
+      "sqlite": {
+        "median_ms": 4.403596998599824,
+        "p95_ms": 4.599184001563117,
+        "min_ms": 4.348135000327602,
+        "mean_ms": 4.431819200544851,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.9199919986713212,
+        "p95_ms": 0.9535270000924356,
+        "min_ms": 0.9009129971673246,
+        "mean_ms": 0.9233291988493875,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.3532859991537407,
+        "p95_ms": 0.5010589993617032,
+        "min_ms": 0.2626960013003554,
+        "mean_ms": 0.36877879974781536,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q05_count_eq_filter",
+      "sql": "SELECT COUNT(*) FROM events WHERE status = 1",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 3.214682001271285,
+        "p95_ms": 3.3570550003787503,
+        "min_ms": 3.210677001334261,
+        "mean_ms": 3.257129200937925,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.3349209982843604,
+        "p95_ms": 0.358572000550339,
+        "min_ms": 0.32230299984803423,
+        "mean_ms": 0.3367719997186214,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.42683900028350763,
+        "p95_ms": 0.612630999967223,
+        "min_ms": 0.31554200177197345,
+        "mean_ms": 0.43246319983154535,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q06_sum_range_filter",
+      "sql": "SELECT SUM(amount) FROM events WHERE level > 500",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 4.021149998152396,
+        "p95_ms": 4.052622000017436,
+        "min_ms": 3.9479379993281327,
+        "mean_ms": 4.006700599711621,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.4211550003674347,
+        "p95_ms": 0.47223699948517606,
+        "min_ms": 0.409707998187514,
+        "mean_ms": 0.4315547994337976,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.41764699926716276,
+        "p95_ms": 0.6351150004775263,
+        "min_ms": 0.23515999782830477,
+        "mean_ms": 0.4470189996936824,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q07_count_compound",
+      "sql": "SELECT COUNT(*) FROM events WHERE country = 3 AND level > 200",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 3.051564999623224,
+        "p95_ms": 3.0867919995216653,
+        "min_ms": 3.035599998838734,
+        "mean_ms": 3.0546298003173433,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.4307549970690161,
+        "p95_ms": 0.4823460003535729,
+        "min_ms": 0.400020999222761,
+        "mean_ms": 0.4324235997046344,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.38169699837453663,
+        "p95_ms": 0.40269999954034574,
+        "min_ms": 0.2616719975776505,
+        "mean_ms": 0.3452071985520888,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q08_avg_filtered",
+      "sql": "SELECT AVG(amount) FROM events WHERE user_id < 1000",
+      "category": "filtered_agg",
+      "sqlite": {
+        "median_ms": 5.272414000501158,
+        "p95_ms": 5.9955180004180875,
+        "min_ms": 2.7474580019770656,
+        "mean_ms": 4.651436801214004,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.569780997466296,
+        "p95_ms": 1.2511109998740721,
+        "min_ms": 0.42228900201735087,
+        "mean_ms": 0.7680789996811654,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 0.39065500095603056,
+        "p95_ms": 0.44857200191472657,
+        "min_ms": 0.27211400083615445,
+        "mean_ms": 0.37093780119903386,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q09_group_low_card",
+      "sql": "SELECT status, COUNT(*) FROM events GROUP BY status",
+      "category": "group_by",
+      "sqlite": {
+        "median_ms": 14.692297001602128,
+        "p95_ms": 15.377170999272494,
+        "min_ms": 14.522370001941454,
+        "mean_ms": 14.838415200210875,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.5410519988799933,
+        "p95_ms": 0.5598089992417954,
+        "min_ms": 0.5266369989840314,
+        "mean_ms": 0.542405999294715,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 1.7271590004384052,
+        "p95_ms": 2.3428029999195132,
+        "min_ms": 1.4910610007063951,
+        "mean_ms": 1.8645215997821651,
+        "query_memory_kb": 256
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q10_group_sum",
+      "sql": "SELECT country, SUM(amount) FROM events GROUP BY country",
+      "category": "group_by",
+      "sqlite": {
+        "median_ms": 22.21862399892416,
+        "p95_ms": 34.276214999408694,
+        "min_ms": 21.307225000782637,
+        "mean_ms": 26.117025599523913,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.5942259995208587,
+        "p95_ms": 0.9839999984251335,
+        "min_ms": 0.5499409999174532,
+        "mean_ms": 0.6628069997532293,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 1.69266000011703,
+        "p95_ms": 2.0915579989377875,
+        "min_ms": 1.6150080009538215,
+        "mean_ms": 1.7616890007047914,
+        "query_memory_kb": 256
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q11_group_two_cols",
+      "sql": "SELECT status, country, AVG(level) FROM events GROUP BY status, country",
+      "category": "group_by",
+      "sqlite": {
+        "median_ms": 61.47211700226762,
+        "p95_ms": 67.71004000256653,
+        "min_ms": 34.95140300219646,
+        "mean_ms": 53.79623240150977,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 1.9068030014750548,
+        "p95_ms": 2.0750599978782702,
+        "min_ms": 1.707683000859106,
+        "mean_ms": 1.8772112001897767,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 2.3392119983327575,
+        "p95_ms": 2.687162999791326,
+        "min_ms": 2.1439830015879124,
+        "mean_ms": 2.359532999980729,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q13_group_filtered",
+      "sql": "SELECT country, SUM(amount) FROM events WHERE status = 0 GROUP BY country",
+      "category": "group_by_filter",
+      "sqlite": {
+        "median_ms": 14.195765001204563,
+        "p95_ms": 16.31363100023009,
+        "min_ms": 9.533525000733789,
+        "mean_ms": 13.526948200160405,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.9780469990801066,
+        "p95_ms": 1.7594700002518948,
+        "min_ms": 0.8780999996815808,
+        "mean_ms": 1.1101748001237866,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 2.254655999422539,
+        "p95_ms": 2.954221999971196,
+        "min_ms": 1.8523250000725966,
+        "mean_ms": 2.3133125992899295,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q14_group_filtered2",
+      "sql": "SELECT status, AVG(level) FROM events WHERE level > 500 GROUP BY status",
+      "category": "group_by_filter",
+      "sqlite": {
+        "median_ms": 9.975618002499687,
+        "p95_ms": 14.032523999048863,
+        "min_ms": 9.442875998502132,
+        "mean_ms": 11.222109600203112,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.6974899988563266,
+        "p95_ms": 0.7727769989287481,
+        "min_ms": 0.6856809995952062,
+        "mean_ms": 0.7149215991375968,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 1.9262519999756478,
+        "p95_ms": 2.294087000336731,
+        "min_ms": 1.499153997428948,
+        "mean_ms": 1.8882099997426849,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q15_top10",
+      "sql": "SELECT * FROM events ORDER BY amount DESC LIMIT 10",
+      "category": "order_limit",
+      "sqlite": {
+        "median_ms": 7.68714900186751,
+        "p95_ms": 7.750049000605941,
+        "min_ms": 7.563936000224203,
+        "mean_ms": 7.658793401060393,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 2.2502539977722336,
+        "p95_ms": 4.062092000822304,
+        "min_ms": 2.048407000984298,
+        "mean_ms": 2.7347645998816006,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 2.426469996862579,
+        "p95_ms": 2.7152879993082024,
+        "min_ms": 2.1046749970992096,
+        "mean_ms": 2.382622998266015,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    },
+    {
+      "query": "Q16_group_top5",
+      "sql": "SELECT country, SUM(amount) as total FROM events GROUP BY country ORDER BY total DESC LIMIT 5",
+      "category": "order_limit",
+      "sqlite": {
+        "median_ms": 22.20582799782278,
+        "p95_ms": 23.19228399937856,
+        "min_ms": 19.78331799909938,
+        "mean_ms": 21.773672798735788,
+        "query_memory_kb": 0
+      },
+      "duckdb": {
+        "median_ms": 0.7639150026079733,
+        "p95_ms": 0.8083649991021957,
+        "min_ms": 0.7301410005311482,
+        "mean_ms": 0.7619387994054705,
+        "query_memory_kb": 0
+      },
+      "polars": {
+        "median_ms": 1.6259910007647704,
+        "p95_ms": 1.7651670023042243,
+        "min_ms": 1.4899130001140293,
+        "mean_ms": 1.6403340006945655,
+        "query_memory_kb": 0
+      },
+      "scale": 100000
+    }
+  ]
+}

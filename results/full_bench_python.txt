@@ -1,0 +1,198 @@
+
+============================================================
+Scale: 1,000 rows
+============================================================
+
+--- Standard queries ---
+  Q01_count_star [sqlite]: 0.0ms
+  Q01_count_star [duckdb]: 0.4ms
+  Q01_count_star [polars]: 0.1ms
+  Q02_sum_amount [sqlite]: 0.1ms
+  Q02_sum_amount [duckdb]: 0.3ms
+  Q02_sum_amount [polars]: 0.0ms
+  Q03_avg_level [sqlite]: 0.0ms
+  Q03_avg_level [duckdb]: 0.3ms
+  Q03_avg_level [polars]: 0.0ms
+  Q04_min_max_amount [sqlite]: 0.1ms
+  Q04_min_max_amount [duckdb]: 0.3ms
+  Q04_min_max_amount [polars]: 0.1ms
+  Q05_count_eq_filter [sqlite]: 0.0ms
+  Q05_count_eq_filter [duckdb]: 0.3ms
+  Q05_count_eq_filter [polars]: 0.1ms
+  Q06_sum_range_filter [sqlite]: 0.1ms
+  Q06_sum_range_filter [duckdb]: 0.3ms
+  Q06_sum_range_filter [polars]: 0.1ms
+  Q07_count_compound [sqlite]: 0.0ms
+  Q07_count_compound [duckdb]: 0.3ms
+  Q07_count_compound [polars]: 0.1ms
+  Q08_avg_filtered [sqlite]: 0.0ms
+  Q08_avg_filtered [duckdb]: 0.3ms
+  Q08_avg_filtered [polars]: 0.1ms
+  Q09_group_low_card [sqlite]: 0.2ms
+  Q09_group_low_card [duckdb]: 0.3ms
+  Q09_group_low_card [polars]: 1.0ms
+  Q10_group_sum [sqlite]: 0.1ms
+  Q10_group_sum [duckdb]: 0.5ms
+  Q10_group_sum [polars]: 0.9ms
+  Q11_group_two_cols [sqlite]: 0.3ms
+  Q11_group_two_cols [duckdb]: 0.4ms
+  Q11_group_two_cols [polars]: 1.2ms
+  Q13_group_filtered [sqlite]: 0.1ms
+  Q13_group_filtered [duckdb]: 0.6ms
+  Q13_group_filtered [polars]: 0.3ms
+  Q14_group_filtered2 [sqlite]: 0.1ms
+  Q14_group_filtered2 [duckdb]: 0.6ms
+  Q14_group_filtered2 [polars]: 0.3ms
+  Q15_top10 [sqlite]: 0.1ms
+  Q15_top10 [duckdb]: 1.9ms
+  Q15_top10 [polars]: 0.3ms
+  Q16_group_top5 [sqlite]: 0.3ms
+  Q16_group_top5 [duckdb]: 0.5ms
+  Q16_group_top5 [polars]: 0.8ms
+
+--- AQP queries (TiBeAtDB only) ---
+
+--- File size comparison ---
+  duckdb_bytes: 524.0 KB (1469% of CSV)
+  sqlite_bytes: 40.0 KB (112% of CSV)
+  parquet_bytes: 17.0 KB (48% of CSV)
+  csv_bytes: 35.7 KB (100% of CSV)
+
+--- Memory usage (SUM scan) ---
+  sqlite: 0 KB delta
+  duckdb: 0 KB delta
+  polars: 0 KB delta
+
+============================================================
+Scale: 10,000 rows
+============================================================
+
+--- Standard queries ---
+  Q01_count_star [sqlite]: 0.0ms
+  Q01_count_star [duckdb]: 0.2ms
+  Q01_count_star [polars]: 0.0ms
+  Q02_sum_amount [sqlite]: 0.6ms
+  Q02_sum_amount [duckdb]: 0.3ms
+  Q02_sum_amount [polars]: 0.0ms
+  Q03_avg_level [sqlite]: 0.3ms
+  Q03_avg_level [duckdb]: 0.3ms
+  Q03_avg_level [polars]: 0.0ms
+  Q04_min_max_amount [sqlite]: 0.6ms
+  Q04_min_max_amount [duckdb]: 0.4ms
+  Q04_min_max_amount [polars]: 0.1ms
+  Q05_count_eq_filter [sqlite]: 0.4ms
+  Q05_count_eq_filter [duckdb]: 0.3ms
+  Q05_count_eq_filter [polars]: 0.2ms
+  Q06_sum_range_filter [sqlite]: 0.5ms
+  Q06_sum_range_filter [duckdb]: 0.4ms
+  Q06_sum_range_filter [polars]: 0.1ms
+  Q07_count_compound [sqlite]: 0.4ms
+  Q07_count_compound [duckdb]: 0.5ms
+  Q07_count_compound [polars]: 0.2ms
+  Q08_avg_filtered [sqlite]: 0.3ms
+  Q08_avg_filtered [duckdb]: 0.7ms
+  Q08_avg_filtered [polars]: 0.3ms
+  Q09_group_low_card [sqlite]: 1.4ms
+  Q09_group_low_card [duckdb]: 0.4ms
+  Q09_group_low_card [polars]: 1.0ms
+  Q10_group_sum [sqlite]: 2.1ms
+  Q10_group_sum [duckdb]: 0.4ms
+  Q10_group_sum [polars]: 1.1ms
+  Q11_group_two_cols [sqlite]: 3.5ms
+  Q11_group_two_cols [duckdb]: 0.5ms
+  Q11_group_two_cols [polars]: 1.6ms
+  Q13_group_filtered [sqlite]: 0.9ms
+  Q13_group_filtered [duckdb]: 0.4ms
+  Q13_group_filtered [polars]: 1.2ms
+  Q14_group_filtered2 [sqlite]: 1.0ms
+  Q14_group_filtered2 [duckdb]: 0.4ms
+  Q14_group_filtered2 [polars]: 1.4ms
+  Q15_top10 [sqlite]: 0.4ms
+  Q15_top10 [duckdb]: 1.5ms
+  Q15_top10 [polars]: 0.6ms
+  Q16_group_top5 [sqlite]: 1.9ms
+  Q16_group_top5 [duckdb]: 0.9ms
+  Q16_group_top5 [polars]: 1.1ms
+
+--- AQP queries (TiBeAtDB only) ---
+
+--- File size comparison ---
+  duckdb_bytes: 524.0 KB (143% of CSV)
+  sqlite_bytes: 324.0 KB (89% of CSV)
+  parquet_bytes: 116.9 KB (32% of CSV)
+  csv_bytes: 365.9 KB (100% of CSV)
+
+--- Memory usage (SUM scan) ---
+  sqlite: 0 KB delta
+  duckdb: 0 KB delta
+  polars: 0 KB delta
+
+============================================================
+Scale: 100,000 rows
+============================================================
+
+--- Standard queries ---
+  Q01_count_star [sqlite]: 0.0ms
+  Q01_count_star [duckdb]: 0.2ms
+  Q01_count_star [polars]: 0.0ms
+  Q02_sum_amount [sqlite]: 3.0ms
+  Q02_sum_amount [duckdb]: 0.3ms
+  Q02_sum_amount [polars]: 0.3ms
+  Q03_avg_level [sqlite]: 2.7ms
+  Q03_avg_level [duckdb]: 0.3ms
+  Q03_avg_level [polars]: 0.1ms
+  Q04_min_max_amount [sqlite]: 4.5ms
+  Q04_min_max_amount [duckdb]: 0.9ms
+  Q04_min_max_amount [polars]: 0.3ms
+  Q05_count_eq_filter [sqlite]: 3.3ms
+  Q05_count_eq_filter [duckdb]: 0.3ms
+  Q05_count_eq_filter [polars]: 0.3ms
+  Q06_sum_range_filter [sqlite]: 4.2ms
+  Q06_sum_range_filter [duckdb]: 0.4ms
+  Q06_sum_range_filter [polars]: 0.3ms
+  Q07_count_compound [sqlite]: 3.2ms
+  Q07_count_compound [duckdb]: 0.4ms
+  Q07_count_compound [polars]: 0.3ms
+  Q08_avg_filtered [sqlite]: 3.8ms
+  Q08_avg_filtered [duckdb]: 1.0ms
+  Q08_avg_filtered [polars]: 0.2ms
+  Q09_group_low_card [sqlite]: 16.8ms
+  Q09_group_low_card [duckdb]: 0.5ms
+  Q09_group_low_card [polars]: 1.4ms
+  Q10_group_sum [sqlite]: 21.7ms
+  Q10_group_sum [duckdb]: 0.6ms
+  Q10_group_sum [polars]: 1.5ms
+  Q11_group_two_cols [sqlite]: 40.2ms
+  Q11_group_two_cols [duckdb]: 0.9ms
+  Q11_group_two_cols [polars]: 2.1ms
+  Q13_group_filtered [sqlite]: 9.8ms
+  Q13_group_filtered [duckdb]: 0.6ms
+  Q13_group_filtered [polars]: 1.5ms
+  Q14_group_filtered2 [sqlite]: 10.0ms
+  Q14_group_filtered2 [duckdb]: 0.6ms
+  Q14_group_filtered2 [polars]: 1.7ms
+  Q15_top10 [sqlite]: 3.9ms
+  Q15_top10 [duckdb]: 2.2ms
+  Q15_top10 [polars]: 1.7ms
+  Q16_group_top5 [sqlite]: 22.3ms
+  Q16_group_top5 [duckdb]: 0.7ms
+  Q16_group_top5 [polars]: 1.7ms
+
+--- AQP queries (TiBeAtDB only) ---
+
+--- File size comparison ---
+  duckdb_bytes: 1292.0 KB (34% of CSV)
+  sqlite_bytes: 3304.0 KB (88% of CSV)
+  parquet_bytes: 1011.9 KB (27% of CSV)
+  csv_bytes: 3755.6 KB (100% of CSV)
+
+--- Memory usage (SUM scan) ---
+  sqlite: 0 KB delta
+  duckdb: 0 KB delta
+  polars: 0 KB delta
+
+✓ Results written to bench_results/
+  results.json — timing data
+  file_sizes.json — storage comparison
+
+Run 'python benches/generate_charts.py' to produce charts.

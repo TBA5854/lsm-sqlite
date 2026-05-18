@@ -1,8 +1,14 @@
 pub mod aqp;
+pub mod catalog;
+pub mod concurrency;
 pub mod config;
+pub mod database;
 pub mod datagen;
+#[cfg(feature = "pyo3")]
 pub mod driver;
 pub mod errors;
+pub mod execution;
+pub mod ffi;
 pub mod ingestion;
 pub mod query;
 pub mod repl;
