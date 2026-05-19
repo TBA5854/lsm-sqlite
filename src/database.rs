@@ -81,31 +81,19 @@ pub struct TableStats {
     pub row_group_count: usize,
 }
 
-/// Return DataChunks with only the needed columns cloned; unused columns get empty
-/// zero-allocation placeholders. Operators only access needed columns (projection
-/// pushdown guarantees this), so empty placeholders are never read.
+/// Return DataChunks with only the needed columns projected; unused columns get empty
+/// zero-allocation placeholders. Column data is Arc-shared — clone() is a refcount bump.
 fn project_chunks(chunks: &[DataChunk], col_indices: &[usize]) -> Vec<DataChunk> {
     chunks.iter().map(|chunk| {
         let n = chunk.len();
         let ncols = chunk.num_columns();
         let cols: Vec<Vector> = (0..ncols).map(|ci| {
             if col_indices.contains(&ci) {
-                match &chunk.column(ci).data {
-                    crate::execution::vector::VectorData::Int64(a)   => Vector::new_i64(a.clone()),
-                    crate::execution::vector::VectorData::Float64(a) => Vector::new_f64(a.clone()),
-                    crate::execution::vector::VectorData::Varchar(a) => Vector::new_varchar(a.clone()),
-                    crate::execution::vector::VectorData::Bool(a)    => Vector::new_bool(a.clone()),
-                    crate::execution::vector::VectorData::PackedInt { data, bit_width, base, count } => {
-                        Vector::new_packed_int(data.clone(), *bit_width, *base, *count)
-                    }
-                }
+                chunk.column(ci).clone()  // Arc refcount bump — no data copy
             } else {
-                // Empty placeholder — zero allocation. Never read by pipeline operators.
-                Vector::new_i64(vec![])
+                Vector::new_i64(vec![])  // zero-allocation placeholder
             }
         }).collect();
-        // DataChunk::new takes len from first col, which may be empty.
-        // Override with the correct logical row count.
         DataChunk::new_with_len(cols, n)
     }).collect()
 }
@@ -865,14 +853,14 @@ impl Database {
             for (ci, v) in row_group_vectors.iter().enumerate().take(num_cols) {
                 if !cols_to_decode.contains(&ci) { continue; }
                 match &v.data {
-                    crate::execution::vector::VectorData::Int64(arr)   => global_i64[ci].extend_from_slice(arr),
-                    crate::execution::vector::VectorData::Float64(arr) => global_f64[ci].extend_from_slice(arr),
+                    crate::execution::vector::VectorData::Int64(arr)   => global_i64[ci].extend_from_slice(arr.as_slice()),
+                    crate::execution::vector::VectorData::Float64(arr) => global_f64[ci].extend_from_slice(arr.as_slice()),
                     crate::execution::vector::VectorData::Varchar(arr) => global_str[ci].extend(arr.iter().cloned()),
-                    crate::execution::vector::VectorData::Bool(arr)    => {},
+                    crate::execution::vector::VectorData::Bool(_)      => {},
                     crate::execution::vector::VectorData::PackedInt { data, bit_width, base, count } => {
                         use crate::storage::columnar::encoding::bitpack::unpack_value;
                         let bw = *bit_width; let b = *base;
-                        for i in 0..*count { global_i64[ci].push(unpack_value(data, i as u64, bw) as i64 + b); }
+                        for i in 0..*count { global_i64[ci].push(unpack_value(data.as_slice(), i as u64, bw) as i64 + b); }
                     }
                 }
             }
@@ -992,7 +980,9 @@ impl Database {
                 let old = std::mem::replace(&mut chunk.columns[ci],
                     crate::execution::vector::Vector::new_i64(vec![]));
                 if let crate::execution::vector::VectorData::Int64(vals) = old.data {
-                    let block = crate::storage::columnar::encoding::bitpack::BitPackEncoder::encode_i64(&vals);
+                    // Arc::try_unwrap avoids cloning if this is the only reference (always true here).
+                    let v = std::sync::Arc::try_unwrap(vals).unwrap_or_else(|a| (*a).clone());
+                    let block = crate::storage::columnar::encoding::bitpack::BitPackEncoder::encode_i64(&v);
                     chunk.columns[ci] = crate::execution::vector::Vector::new_packed_int(
                         block.data, block.bit_width, block.base, block.count);
                 }

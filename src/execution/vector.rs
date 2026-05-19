@@ -1,15 +1,18 @@
 use crate::types::{DataType, Value};
+use std::sync::Arc;
 
 pub const VECTOR_SIZE: usize = 2048;
 
+/// Column data shared via Arc so cloning a Vector is a refcount bump, not a memcpy.
+/// Callers read through Deref coercion (Arc<Vec<T>> → &[T]) — no API change needed.
 #[derive(Debug, Clone)]
 pub enum VectorData {
-    Int64(Vec<i64>),
-    Float64(Vec<f64>),
-    Varchar(Vec<String>),
-    Bool(Vec<bool>),
+    Int64(Arc<Vec<i64>>),
+    Float64(Arc<Vec<f64>>),
+    Varchar(Arc<Vec<String>>),
+    Bool(Arc<Vec<bool>>),
     /// Bit-packed integers: values[i] = base + unpack(data, i, bit_width)
-    PackedInt { data: Vec<u8>, bit_width: u8, base: i64, count: u32 },
+    PackedInt { data: Arc<Vec<u8>>, bit_width: u8, base: i64, count: u32 },
 }
 
 #[derive(Debug, Clone)]
@@ -21,39 +24,27 @@ pub struct Vector {
 impl Vector {
     pub fn new_i64(values: Vec<i64>) -> Self {
         let len = values.len();
-        Self {
-            data: VectorData::Int64(values),
-            validity: vec![true; len],
-        }
+        Self { data: VectorData::Int64(Arc::new(values)), validity: vec![true; len] }
     }
 
     pub fn new_f64(values: Vec<f64>) -> Self {
         let len = values.len();
-        Self {
-            data: VectorData::Float64(values),
-            validity: vec![true; len],
-        }
+        Self { data: VectorData::Float64(Arc::new(values)), validity: vec![true; len] }
     }
 
     pub fn new_varchar(values: Vec<String>) -> Self {
         let len = values.len();
-        Self {
-            data: VectorData::Varchar(values),
-            validity: vec![true; len],
-        }
+        Self { data: VectorData::Varchar(Arc::new(values)), validity: vec![true; len] }
     }
 
     pub fn new_bool(values: Vec<bool>) -> Self {
         let len = values.len();
-        Self {
-            data: VectorData::Bool(values),
-            validity: vec![true; len],
-        }
+        Self { data: VectorData::Bool(Arc::new(values)), validity: vec![true; len] }
     }
 
     pub fn new_packed_int(data: Vec<u8>, bit_width: u8, base: i64, count: u32) -> Self {
         Self {
-            data: VectorData::PackedInt { data, bit_width, base, count },
+            data: VectorData::PackedInt { data: Arc::new(data), bit_width, base, count },
             validity: vec![true; count as usize],
         }
     }
@@ -61,23 +52,17 @@ impl Vector {
     /// Returns (data, bit_width, base, count) for packed integer columns.
     pub fn as_packed_int(&self) -> Option<(&[u8], u8, i64, u32)> {
         match &self.data {
-            VectorData::PackedInt { data, bit_width, base, count } => Some((data, *bit_width, *base, *count)),
+            VectorData::PackedInt { data, bit_width, base, count } => Some((data.as_slice(), *bit_width, *base, *count)),
             _ => None,
         }
     }
 
     pub fn new_constant_i64(value: i64, len: usize) -> Self {
-        Self {
-            data: VectorData::Int64(vec![value; len]),
-            validity: vec![true; len],
-        }
+        Self { data: VectorData::Int64(Arc::new(vec![value; len])), validity: vec![true; len] }
     }
 
     pub fn new_constant_f64(value: f64, len: usize) -> Self {
-        Self {
-            data: VectorData::Float64(vec![value; len]),
-            validity: vec![true; len],
-        }
+        Self { data: VectorData::Float64(Arc::new(vec![value; len])), validity: vec![true; len] }
     }
 
     pub fn len(&self) -> usize {
@@ -133,7 +118,7 @@ impl Vector {
 
     pub fn as_i64_slice(&self) -> Option<&[i64]> {
         match &self.data {
-            VectorData::Int64(v) => Some(v),
+            VectorData::Int64(v) => Some(v.as_slice()),
             _ => None,
         }
     }
@@ -155,14 +140,14 @@ impl Vector {
 
     pub fn as_f64_slice(&self) -> Option<&[f64]> {
         match &self.data {
-            VectorData::Float64(v) => Some(v),
+            VectorData::Float64(v) => Some(v.as_slice()),
             _ => None,
         }
     }
 
     pub fn as_str_slice(&self) -> Option<&[String]> {
         match &self.data {
-            VectorData::Varchar(v) => Some(v),
+            VectorData::Varchar(v) => Some(v.as_slice()),
             _ => None,
         }
     }
@@ -171,45 +156,28 @@ impl Vector {
         // Placeholder columns (empty vec from project_chunks) pass through as empty.
         match &self.data {
             VectorData::Int64(v) => {
-                if v.is_empty() { return Self { data: VectorData::Int64(vec![]), validity: vec![] }; }
+                if v.is_empty() { return Self::new_i64(vec![]); }
                 let filtered: Vec<i64> = sel.indices.iter().map(|&i| v[i as usize]).collect();
-                let validity: Vec<bool> =
-                    sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
-                Self {
-                    data: VectorData::Int64(filtered),
-                    validity,
-                }
+                let validity: Vec<bool> = sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
+                Self { data: VectorData::Int64(Arc::new(filtered)), validity }
             }
             VectorData::Float64(v) => {
-                if v.is_empty() { return Self { data: VectorData::Float64(vec![]), validity: vec![] }; }
+                if v.is_empty() { return Self::new_f64(vec![]); }
                 let filtered: Vec<f64> = sel.indices.iter().map(|&i| v[i as usize]).collect();
-                let validity: Vec<bool> =
-                    sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
-                Self {
-                    data: VectorData::Float64(filtered),
-                    validity,
-                }
+                let validity: Vec<bool> = sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
+                Self { data: VectorData::Float64(Arc::new(filtered)), validity }
             }
             VectorData::Varchar(v) => {
-                if v.is_empty() { return Self { data: VectorData::Varchar(vec![]), validity: vec![] }; }
-                let filtered: Vec<String> =
-                    sel.indices.iter().map(|&i| v[i as usize].clone()).collect();
-                let validity: Vec<bool> =
-                    sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
-                Self {
-                    data: VectorData::Varchar(filtered),
-                    validity,
-                }
+                if v.is_empty() { return Self::new_varchar(vec![]); }
+                let filtered: Vec<String> = sel.indices.iter().map(|&i| v[i as usize].clone()).collect();
+                let validity: Vec<bool> = sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
+                Self { data: VectorData::Varchar(Arc::new(filtered)), validity }
             }
             VectorData::Bool(v) => {
-                if v.is_empty() { return Self { data: VectorData::Bool(vec![]), validity: vec![] }; }
+                if v.is_empty() { return Self::new_bool(vec![]); }
                 let filtered: Vec<bool> = sel.indices.iter().map(|&i| v[i as usize]).collect();
-                let validity: Vec<bool> =
-                    sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
-                Self {
-                    data: VectorData::Bool(filtered),
-                    validity,
-                }
+                let validity: Vec<bool> = sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
+                Self { data: VectorData::Bool(Arc::new(filtered)), validity }
             }
             VectorData::PackedInt { data, bit_width, base, .. } => {
                 use crate::storage::columnar::encoding::bitpack::unpack_value;
@@ -218,7 +186,7 @@ impl Vector {
                     .map(|&i| unpack_value(data, i as u64, bw) as i64 + b)
                     .collect();
                 let validity: Vec<bool> = sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
-                Self { data: VectorData::Int64(decoded), validity }
+                Self { data: VectorData::Int64(Arc::new(decoded)), validity }
             }
         }
     }
