@@ -2290,96 +2290,114 @@ impl Database {
         let col0 = sort_specs[0].0;
         let col1 = if n_sort > 1 { sort_specs[1].0 } else { 0 };
 
+        // Inverse of f64_to_sort_key: reconstructs f64 from sort key for SIMD threshold compare.
+        #[inline(always)]
+        fn key_to_thresh_f64(threshold_u128: u128, desc: bool) -> f64 {
+            let sort_key = (threshold_u128 >> 64) as u64;
+            let ordered = if desc { !sort_key } else { sort_key };
+            let bits = if ordered >> 63 == 1 { ordered ^ (1u64 << 63) } else { !ordered };
+            f64::from_bits(bits)
+        }
+
         if n_sort == 1 {
-            // Sequential: global threshold propagates across chunks — once threshold
-            // stabilizes to near-global-max, ~99% of rows are rejected in one compare.
-            // Parallel n_sort=1 regresses: each thread's local heap starts cold, causing
-            // 89%+ push rate (measured) due to the cyclic data distribution.
-            //
-            // f64 path uses AVX (4-wide cmp) for steady-state after heap is full.
-            // Inverse of f64_to_sort_key: reconstructs the comparable f64 threshold
-            // from the u128 sort key stored in the heap, enabling direct f64 SIMD compare.
-            #[inline(always)]
-            fn key_to_thresh_f64(threshold_u128: u128, desc: bool) -> f64 {
-                let sort_key = (threshold_u128 >> 64) as u64;
-                let ordered = if desc { !sort_key } else { sort_key };
-                // high bit 1 → was positive float (ordered = bits ^ 1<<63)
-                // high bit 0 → was negative float (ordered = !bits)
-                let bits = if ordered >> 63 == 1 { ordered ^ (1u64 << 63) } else { !ordered };
-                f64::from_bits(bits)
-            }
-
+            // Parallel with per-thread sequential chunk ranges. Each thread's local
+            // threshold propagates across its contiguous block → same fast convergence
+            // as the old sequential path, but 8 threads saturate DRAM bandwidth.
             let use_f64 = chunks.first().map_or(false, |c| c.column(col0).as_f64_slice().is_some());
-            let mut threshold = u128::MAX;
-            for (ci, chunk) in chunks.iter().enumerate() {
-                let n = chunk.len();
-                let ci32 = ci as u32;
-                if use_f64 {
-                    let s = match chunk.column(col0).as_f64_slice() { Some(s) => s, None => return None };
+            let n_tasks = rayon::current_num_threads().max(1);
+            let chunks_per_task = (chunks.len() + n_tasks - 1) / n_tasks;
 
-                    // Scalar fill: push until heap reaches capacity
-                    let mut row = 0usize;
-                    while row < n && heap.len() < need {
-                        let key = (f64_to_sort_key(s[row], desc0) as u128) << 64;
-                        heap.push(HeapEntry { key, ci: ci32, ri: row as u32 });
-                        if heap.len() == need { threshold = heap.peek().unwrap().key; }
-                        row += 1;
-                    }
+            let thread_heaps: Vec<Option<BinaryHeap<HeapEntry>>> = (0..n_tasks).into_par_iter().map(|task_id| {
+                let start = task_id * chunks_per_task;
+                let end = (start + chunks_per_task).min(chunks.len());
+                if start >= end { return Some(BinaryHeap::new()); }
 
-                    // AVX steady-state: 4 f64s per iteration, scalar fallback for remainder
-                    #[cfg(target_arch = "x86_64")]
-                    if is_x86_feature_detected!("avx") {
-                        use std::arch::x86_64::*;
-                        while row + 4 <= n {
-                            let thresh_f64 = key_to_thresh_f64(threshold, desc0);
-                            let thresh_v = unsafe { _mm256_set1_pd(thresh_f64) };
-                            let vals = unsafe { _mm256_loadu_pd(s.as_ptr().add(row)) };
-                            // _CMP_GT_OQ=30 (desc: new value > worst-in-heap), _CMP_LT_OQ=17 (asc)
-                            let cmp = if desc0 {
-                                unsafe { _mm256_cmp_pd::<30>(vals, thresh_v) }
-                            } else {
-                                unsafe { _mm256_cmp_pd::<17>(vals, thresh_v) }
-                            };
-                            let mask = unsafe { _mm256_movemask_pd(cmp) };
-                            if mask != 0 {
-                                for j in 0..4usize {
-                                    if mask & (1 << j) != 0 {
-                                        let key = (f64_to_sort_key(s[row + j], desc0) as u128) << 64;
-                                        // Exact check: thresh_f64 may be stale if threshold changed
-                                        // earlier in this batch, causing false positives
-                                        if key < threshold {
-                                            heap.pop();
-                                            heap.push(HeapEntry { key, ci: ci32, ri: (row + j) as u32 });
-                                            threshold = heap.peek().unwrap().key;
+                let mut local_heap: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(need + 1);
+                let mut local_thresh = u128::MAX;
+
+                for ci in start..end {
+                    let chunk = &chunks[ci];
+                    let n = chunk.len();
+                    let ci32 = ci as u32;
+
+                    if use_f64 {
+                        let s = match chunk.column(col0).as_f64_slice() { Some(s) => s, None => return None };
+                        let mut row = 0usize;
+
+                        while row < n && local_heap.len() < need {
+                            let key = (f64_to_sort_key(s[row], desc0) as u128) << 64;
+                            local_heap.push(HeapEntry { key, ci: ci32, ri: row as u32 });
+                            if local_heap.len() == need { local_thresh = local_heap.peek().unwrap().key; }
+                            row += 1;
+                        }
+
+                        #[cfg(target_arch = "x86_64")]
+                        if is_x86_feature_detected!("avx") {
+                            use std::arch::x86_64::*;
+                            while row + 4 <= n {
+                                let thresh_f64 = key_to_thresh_f64(local_thresh, desc0);
+                                let thresh_v = unsafe { _mm256_set1_pd(thresh_f64) };
+                                let vals = unsafe { _mm256_loadu_pd(s.as_ptr().add(row)) };
+                                let cmp = if desc0 {
+                                    unsafe { _mm256_cmp_pd::<30>(vals, thresh_v) }
+                                } else {
+                                    unsafe { _mm256_cmp_pd::<17>(vals, thresh_v) }
+                                };
+                                let mask = unsafe { _mm256_movemask_pd(cmp) };
+                                if mask != 0 {
+                                    for j in 0..4usize {
+                                        if mask & (1 << j) != 0 {
+                                            let key = (f64_to_sort_key(s[row + j], desc0) as u128) << 64;
+                                            if key < local_thresh {
+                                                local_heap.pop();
+                                                local_heap.push(HeapEntry { key, ci: ci32, ri: (row + j) as u32 });
+                                                local_thresh = local_heap.peek().unwrap().key;
+                                            }
                                         }
                                     }
                                 }
+                                row += 4;
                             }
-                            row += 4;
                         }
-                    }
 
-                    // Scalar tail (remainder < 4, or full scalar on non-AVX)
-                    while row < n {
-                        let key = (f64_to_sort_key(s[row], desc0) as u128) << 64;
-                        if key < threshold {
-                            heap.pop();
-                            heap.push(HeapEntry { key, ci: ci32, ri: row as u32 });
-                            threshold = heap.peek().unwrap().key;
+                        while row < n {
+                            let key = (f64_to_sort_key(s[row], desc0) as u128) << 64;
+                            if key < local_thresh {
+                                local_heap.pop();
+                                local_heap.push(HeapEntry { key, ci: ci32, ri: row as u32 });
+                                local_thresh = local_heap.peek().unwrap().key;
+                            }
+                            row += 1;
                         }
-                        row += 1;
+                    } else {
+                        let s = match chunk.column(col0).as_i64_slice() { Some(s) => s, None => return None };
+                        for row in 0..n {
+                            let key = (f64_to_sort_key(s[row] as f64, desc0) as u128) << 64;
+                            if local_heap.len() < need {
+                                local_heap.push(HeapEntry { key, ci: ci32, ri: row as u32 });
+                                if local_heap.len() == need { local_thresh = local_heap.peek().unwrap().key; }
+                            } else if key < local_thresh {
+                                local_heap.pop();
+                                local_heap.push(HeapEntry { key, ci: ci32, ri: row as u32 });
+                                local_thresh = local_heap.peek().unwrap().key;
+                            }
+                        }
                     }
-                } else {
-                    let s = match chunk.column(col0).as_i64_slice() { Some(s) => s, None => return None };
-                    for row in 0..n {
-                        let key = (f64_to_sort_key(s[row] as f64, desc0) as u128) << 64;
-                        if heap.len() < need {
-                            heap.push(HeapEntry { key, ci: ci32, ri: row as u32 });
-                            if heap.len() == need { threshold = heap.peek().unwrap().key; }
-                        } else if key < threshold {
-                            heap.pop();
-                            heap.push(HeapEntry { key, ci: ci32, ri: row as u32 });
-                            threshold = heap.peek().unwrap().key;
+                }
+                Some(local_heap)
+            }).collect();
+
+            for th in thread_heaps {
+                match th {
+                    None => return None,
+                    Some(th_heap) => {
+                        for entry in th_heap {
+                            if heap.len() < need {
+                                heap.push(entry);
+                            } else if entry.key < heap.peek().unwrap().key {
+                                heap.pop();
+                                heap.push(entry);
+                            }
                         }
                     }
                 }
