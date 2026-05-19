@@ -122,6 +122,10 @@ pub fn unpack_value(data: &[u8], index: u64, bit_width: u8) -> u64 {
     unpack_bits(data, index * bit_width as u64, bit_width)
 }
 
+pub fn pack_value(data: &mut [u8], index: u64, value: u64, bit_width: u8) {
+    pack_bits(data, index * bit_width as u64, value, bit_width);
+}
+
 fn pack_bits(data: &mut [u8], bit_offset: u64, value: u64, bit_width: u8) {
     if bit_width == 0 { return; }
 

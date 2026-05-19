@@ -156,14 +156,14 @@ fn eval_comparison(
     match (&vec.data, target) {
         (VectorData::Int64(data), Value::Int(tv)) => {
             for i in 0..n {
-                if vec.validity[i] && cmp_fn(data[i].cmp(tv)) {
+                if !vec.is_null(i) && cmp_fn(data[i].cmp(tv)) {
                     indices.push(i as u32);
                 }
             }
         }
         (VectorData::Float64(data), Value::Float(tv)) => {
             for i in 0..n {
-                if vec.validity[i] {
+                if !vec.is_null(i) {
                     if let Some(ord) = data[i].partial_cmp(tv) {
                         if cmp_fn(ord) {
                             indices.push(i as u32);
@@ -175,7 +175,7 @@ fn eval_comparison(
         (VectorData::Float64(data), Value::Int(tv)) => {
             let tv_f = *tv as f64;
             for i in 0..n {
-                if vec.validity[i] {
+                if !vec.is_null(i) {
                     if let Some(ord) = data[i].partial_cmp(&tv_f) {
                         if cmp_fn(ord) {
                             indices.push(i as u32);
@@ -186,7 +186,7 @@ fn eval_comparison(
         }
         (VectorData::Int64(data), Value::Float(tv)) => {
             for i in 0..n {
-                if vec.validity[i] {
+                if !vec.is_null(i) {
                     let v_f = data[i] as f64;
                     if let Some(ord) = v_f.partial_cmp(tv) {
                         if cmp_fn(ord) {
@@ -198,7 +198,7 @@ fn eval_comparison(
         }
         (VectorData::Varchar(data), Value::String(tv)) => {
             for i in 0..n {
-                if vec.validity[i] && cmp_fn(data[i].cmp(tv)) {
+                if !vec.is_null(i) && cmp_fn(data[i].cmp(tv)) {
                     indices.push(i as u32);
                 }
             }
@@ -207,7 +207,7 @@ fn eval_comparison(
             use crate::storage::columnar::encoding::bitpack::unpack_value;
             let bw = *bit_width; let b = *base; let c = *count as usize;
             for i in 0..n.min(c) {
-                if vec.validity[i] {
+                if !vec.is_null(i) {
                     let v = unpack_value(data, i as u64, bw) as i64 + b;
                     if cmp_fn(v.cmp(tv)) { indices.push(i as u32); }
                 }

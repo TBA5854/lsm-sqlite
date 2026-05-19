@@ -18,34 +18,31 @@ pub enum VectorData {
 #[derive(Debug, Clone)]
 pub struct Vector {
     pub data: VectorData,
-    pub validity: Vec<bool>,
+    pub validity: Option<Vec<bool>>,
 }
 
 impl Vector {
     pub fn new_i64(values: Vec<i64>) -> Self {
         let len = values.len();
-        Self { data: VectorData::Int64(Arc::new(values)), validity: vec![true; len] }
+        Self { data: VectorData::Int64(Arc::new(values)), validity: None }
     }
 
     pub fn new_f64(values: Vec<f64>) -> Self {
-        let len = values.len();
-        Self { data: VectorData::Float64(Arc::new(values)), validity: vec![true; len] }
+        Self { data: VectorData::Float64(Arc::new(values)), validity: None }
     }
 
     pub fn new_varchar(values: Vec<String>) -> Self {
-        let len = values.len();
-        Self { data: VectorData::Varchar(Arc::new(values)), validity: vec![true; len] }
+        Self { data: VectorData::Varchar(Arc::new(values)), validity: None }
     }
 
     pub fn new_bool(values: Vec<bool>) -> Self {
-        let len = values.len();
-        Self { data: VectorData::Bool(Arc::new(values)), validity: vec![true; len] }
+        Self { data: VectorData::Bool(Arc::new(values)), validity: None }
     }
 
     pub fn new_packed_int(data: Vec<u8>, bit_width: u8, base: i64, count: u32) -> Self {
         Self {
             data: VectorData::PackedInt { data: Arc::new(data), bit_width, base, count },
-            validity: vec![true; count as usize],
+            validity: None,
         }
     }
 
@@ -58,11 +55,11 @@ impl Vector {
     }
 
     pub fn new_constant_i64(value: i64, len: usize) -> Self {
-        Self { data: VectorData::Int64(Arc::new(vec![value; len])), validity: vec![true; len] }
+        Self { data: VectorData::Int64(Arc::new(vec![value; len])), validity: None }
     }
 
     pub fn new_constant_f64(value: f64, len: usize) -> Self {
-        Self { data: VectorData::Float64(Arc::new(vec![value; len])), validity: vec![true; len] }
+        Self { data: VectorData::Float64(Arc::new(vec![value; len])), validity: None }
     }
 
     pub fn len(&self) -> usize {
@@ -90,13 +87,13 @@ impl Vector {
     }
 
     pub fn is_null(&self, idx: usize) -> bool {
-        // Placeholder columns (empty validity) are treated as null
-        if self.validity.is_empty() { return true; }
-        !self.validity[idx]
+        self.validity.as_ref().map_or(false, |v| !v[idx])
     }
 
     pub fn set_null(&mut self, idx: usize) {
-        self.validity[idx] = false;
+        let len = self.len();
+        let v = self.validity.get_or_insert_with(|| vec![true; len]);
+        v[idx] = false;
     }
 
     pub fn get_value(&self, idx: usize) -> Value {
@@ -153,40 +150,49 @@ impl Vector {
     }
 
     pub fn filter(&self, sel: &SelectionVector) -> Self {
-        // Placeholder columns (empty vec from project_chunks) pass through as empty.
+        let validity: Option<Vec<bool>> = self.validity.as_ref().map(|v| {
+            sel.indices.iter().map(|&i| v[i as usize]).collect()
+        });
         match &self.data {
             VectorData::Int64(v) => {
                 if v.is_empty() { return Self::new_i64(vec![]); }
                 let filtered: Vec<i64> = sel.indices.iter().map(|&i| v[i as usize]).collect();
-                let validity: Vec<bool> = sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
                 Self { data: VectorData::Int64(Arc::new(filtered)), validity }
             }
             VectorData::Float64(v) => {
                 if v.is_empty() { return Self::new_f64(vec![]); }
                 let filtered: Vec<f64> = sel.indices.iter().map(|&i| v[i as usize]).collect();
-                let validity: Vec<bool> = sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
                 Self { data: VectorData::Float64(Arc::new(filtered)), validity }
             }
             VectorData::Varchar(v) => {
                 if v.is_empty() { return Self::new_varchar(vec![]); }
                 let filtered: Vec<String> = sel.indices.iter().map(|&i| v[i as usize].clone()).collect();
-                let validity: Vec<bool> = sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
                 Self { data: VectorData::Varchar(Arc::new(filtered)), validity }
             }
             VectorData::Bool(v) => {
                 if v.is_empty() { return Self::new_bool(vec![]); }
                 let filtered: Vec<bool> = sel.indices.iter().map(|&i| v[i as usize]).collect();
-                let validity: Vec<bool> = sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
                 Self { data: VectorData::Bool(Arc::new(filtered)), validity }
             }
             VectorData::PackedInt { data, bit_width, base, .. } => {
-                use crate::storage::columnar::encoding::bitpack::unpack_value;
+                use crate::storage::columnar::encoding::bitpack::{pack_value, unpack_value};
                 let bw = *bit_width; let b = *base;
-                let decoded: Vec<i64> = sel.indices.iter()
-                    .map(|&i| unpack_value(data, i as u64, bw) as i64 + b)
-                    .collect();
-                let validity: Vec<bool> = sel.indices.iter().map(|&i| self.validity[i as usize]).collect();
-                Self { data: VectorData::Int64(Arc::new(decoded)), validity }
+                let n = sel.indices.len();
+                let packed_bytes = ((n as u64 * bw as u64 + 7) / 8) as usize;
+                let mut new_data = vec![0u8; packed_bytes.max(1)];
+                for (j, &i) in sel.indices.iter().enumerate() {
+                    let raw = unpack_value(data, i as u64, bw);
+                    pack_value(&mut new_data, j as u64, raw, bw);
+                }
+                Self {
+                    data: VectorData::PackedInt {
+                        data: Arc::new(new_data),
+                        bit_width: bw,
+                        base: b,
+                        count: n as u32,
+                    },
+                    validity,
+                }
             }
         }
     }

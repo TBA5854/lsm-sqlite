@@ -183,28 +183,28 @@ def main():
     all_results["duckdb"] = bench_duckdb(ids, user_ids, statuses, levels, amounts)
     all_results["polars"] = bench_polars(ids, user_ids, statuses, levels, amounts)
 
-    # TiBeAtDB numbers from bench_10m (R5: monomorphized closures + PackedInt + stack buffer)
+    # TiBeAtDB numbers from bench_10m (R6: Option<Vec<bool>> validity + PackedInt filter preserve + remove eprintln)
     tbadb = {
-        "COUNT(*)":        1.44,
-        "SUM(amount)":     13.59,
-        "AVG(level)":      8.22,
-        "MIN+MAX":         32.18,
-        "5 aggs":          53.78,
-        "COUNT WHERE eq":  3107.81,
-        "SUM WHERE gt":    7955.13,
-        "COUNT WHERE AND": 7501.17,
-        "AVG WHERE lt":    5128.23,
-        "SUM WHERE neq":   7820.21,
-        "GB status COUNT": 5922.83,
-        "GB status SUM":   9924.52,
-        "GB 2col COUNT":   8676.47,
-        "GB 2col AVG":     20864.16,
-        "GB filter SUM":   10349.46,
-        "TOP10 DESC":      4171.70,
-        "TOP100 DESC":     4378.57,
-        "TOP10 ASC":       3859.85,
-        "TOP10 2key":      11998.92,
-        "TOP5 OFFSET":     4556.37,
+        "COUNT(*)":        1.36,
+        "SUM(amount)":     12.88,
+        "AVG(level)":      6.81,
+        "MIN+MAX":         29.24,
+        "5 aggs":          47.55,
+        "COUNT WHERE eq":  3160.41,
+        "SUM WHERE gt":    7841.73,
+        "COUNT WHERE AND": 8154.67,
+        "AVG WHERE lt":    5337.27,
+        "SUM WHERE neq":   7618.28,
+        "GB status COUNT": 5499.17,
+        "GB status SUM":   10274.70,
+        "GB 2col COUNT":   8832.06,
+        "GB 2col AVG":     20211.66,
+        "GB filter SUM":   10085.45,
+        "TOP10 DESC":      4859.53,
+        "TOP100 DESC":     4646.39,
+        "TOP10 ASC":       4165.83,
+        "TOP10 2key":      11589.45,
+        "TOP5 OFFSET":     4569.39,
     }
     all_results["tbadb"] = tbadb
 
@@ -269,16 +269,16 @@ def main():
         f.write("### Metadata queries (COUNT/SUM/AVG/MIN/MAX, no filter) — TiBeAtDB wins all 5\n")
         f.write("TiBeAtDB answers from row-group metadata in <55µs — zero data scan. 100-10,000x faster than all others.\n\n")
         f.write("### Filtered aggregation — TiBeAtDB wins all 5\n")
-        f.write("Monomorphized LLVM-vectorizable closures + PackedInt byte-scan (status: 2.5MB vs 80MB) + stack buffer eliminating 4,883 malloc/query. COUNT WHERE eq: 3.1ms vs DuckDB 7ms (2.3x). All 5 filtered agg queries beat DuckDB.\n\n")
+        f.write("Monomorphized LLVM-vectorizable closures + PackedInt byte-scan (status: 2.5MB vs 80MB) + stack buffer eliminating 4,883 malloc/query. COUNT WHERE eq: 3.2ms vs DuckDB 7.5ms (2.4x). All 5 filtered agg queries beat DuckDB.\n\n")
         f.write("### GROUP BY — TiBeAtDB wins all 5\n")
-        f.write("Array-indexed accumulation for 2-col GROUP BY. Status column as PackedInt reduces DRAM. All 5 GROUP BY queries beat DuckDB (2col: 8.7ms vs DuckDB 62ms — 7x faster).\n\n")
+        f.write("Array-indexed accumulation for 2-col GROUP BY. Status column as PackedInt reduces DRAM. All 5 GROUP BY queries beat DuckDB (2col: 8.8ms vs DuckDB 62ms — 7x faster).\n\n")
         f.write("### TopN (ORDER BY ... LIMIT) — TiBeAtDB wins all 5\n")
-        f.write("Streaming BinaryHeap (4ms) beats DuckDB's optimized top-k (17-18ms) by ~4x. Per-row unpack for 2key sort avoids 78MB Cow decode allocs.\n\n")
+        f.write("Streaming BinaryHeap (4.9ms) beats DuckDB's optimized top-k (17ms) by ~3.5x. Per-row unpack for 2key sort avoids 78MB Cow decode allocs.\n\n")
         f.write("### Overall\n")
         f.write("- **TiBeAtDB wins all 20/20 queries vs DuckDB**\n")
         f.write("- **TiBeAtDB beats SQLite on every single query** (100-350x faster)\n")
         f.write("- **TiBeAtDB beats Polars on all 20 head-to-head**\n")
-        f.write("- **Key wins R5**: monomorphized predicate closures (LLVM AVX2 vectorization), PackedInt status column (2.5MB vs 80MB DRAM), stack buffer in late_mat_kernel!\n\n")
+        f.write("- **Key wins R6**: Option<Vec<bool>> validity (zero-alloc Vector clone), PackedInt preserved through filter/compact, hot-path eprintln removed\n\n")
 
     print(f"Markdown written to {md_path}")
 

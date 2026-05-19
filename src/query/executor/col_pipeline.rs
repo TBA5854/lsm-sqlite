@@ -183,7 +183,6 @@ impl ColumnarPipeline {
             if let Some(filter_expr) = &plan.filter
                 && self.segment_pruned_by_stats(segment, filter_expr)
             {
-                eprintln!("[PRUNE] seg={} skipped by min/max stats", seg_idx);
                 rows_total += segment.metadata.row_count;
                 detailed.segments_pruned_by_stats += 1;
                 continue;
@@ -856,12 +855,6 @@ impl ColumnarPipeline {
             &detailed,
         );
 
-        if detailed.segments_pruned_by_stats > 0 {
-            eprintln!(
-                "[PRUNE] segments_pruned_by_stats={}",
-                detailed.segments_pruned_by_stats
-            );
-        }
 
         let next_offset = plan.limit.map(|lim| plan.offset.unwrap_or(0) + lim);
         Ok(QueryResult {
@@ -1462,15 +1455,6 @@ impl ColumnarPipeline {
                     count += bitmap.count_ones();
                     detailed.bitmap_values_touched += 1;
                 }
-            }
-            if matches!(filter.op, FilterOp::Eq) && (index.is_empty() || count == 0) {
-                eprintln!(
-                    "[BITMAP_DEBUG] col={} target={} bitmap_values={:?} index_keys={:?}",
-                    filter.column,
-                    target,
-                    Some(&bitmap_meta.values),
-                    index.keys().take(5).collect::<Vec<_>>()
-                );
             }
             detailed.bitmap_eval_ms += eval_t.elapsed().as_secs_f64() * 1000.0;
             return Ok(count);
