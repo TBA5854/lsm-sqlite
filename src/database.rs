@@ -1866,14 +1866,27 @@ impl Database {
         let pred = sel.filter.as_ref()?;
 
         // Classify predicate: simple (col op literal) enables fused single-pass execution.
-        // Compound predicates (AND/OR/NOT) fall back to two-pass mask approach.
+        // AND of two simple IntCmp predicates gets a two-column fused loop (no mask alloc).
+        // Everything else falls back to the mask-based approach.
         #[derive(Clone, Copy)]
         enum CmpOp2 { Eq, Neq, Lt, Le, Gt, Ge }
         #[derive(Clone)]
         enum FusedPred {
             IntCmp { col: usize, op: CmpOp2, val: i64 },
             FloatCmp { col: usize, op: CmpOp2, val: f64 },
+            AndIntInt { col_a: usize, op_a: CmpOp2, val_a: i64, col_b: usize, op_b: CmpOp2, val_b: i64 },
             Compound,
+        }
+        fn classify_int(p: &Predicate) -> Option<(usize, CmpOp2, i64)> {
+            match p {
+                Predicate::Eq(c, Value::Int(v))  => Some((*c, CmpOp2::Eq,  *v)),
+                Predicate::Neq(c, Value::Int(v)) => Some((*c, CmpOp2::Neq, *v)),
+                Predicate::Lt(c, Value::Int(v))  => Some((*c, CmpOp2::Lt,  *v)),
+                Predicate::Le(c, Value::Int(v))  => Some((*c, CmpOp2::Le,  *v)),
+                Predicate::Gt(c, Value::Int(v))  => Some((*c, CmpOp2::Gt,  *v)),
+                Predicate::Ge(c, Value::Int(v))  => Some((*c, CmpOp2::Ge,  *v)),
+                _ => None,
+            }
         }
         let fused_pred = match pred {
             Predicate::Eq(col, Value::Int(v))   => FusedPred::IntCmp { col: *col, op: CmpOp2::Eq,  val: *v },
@@ -1887,6 +1900,11 @@ impl Database {
             Predicate::Lt(col, Value::Float(v)) => FusedPred::FloatCmp { col: *col, op: CmpOp2::Lt,  val: *v },
             Predicate::Gt(col, Value::Float(v)) => FusedPred::FloatCmp { col: *col, op: CmpOp2::Gt,  val: *v },
             Predicate::Ge(col, Value::Float(v)) => FusedPred::FloatCmp { col: *col, op: CmpOp2::Ge,  val: *v },
+            Predicate::And(a, b) => match (classify_int(a), classify_int(b)) {
+                (Some((ca, oa, va)), Some((cb, ob, vb))) =>
+                    FusedPred::AndIntInt { col_a: ca, op_a: oa, val_a: va, col_b: cb, op_b: ob, val_b: vb },
+                _ => FusedPred::Compound,
+            },
             _ => FusedPred::Compound,
         };
 
@@ -2109,6 +2127,30 @@ impl Database {
                     } else {
                         fused_kernel!(|row: usize| eval_fused_f64(ps[row], *val, *op),
                                        chunk, n, ops, sums, counts, mins, maxs);
+                    }
+                }
+                FusedPred::AndIntInt { col_a, op_a, val_a, col_b, op_b, val_b } => {
+                    let Some(ps_a) = chunk.column(*col_a).as_i64_slice() else {
+                        return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false };
+                    };
+                    let Some(ps_b) = chunk.column(*col_b).as_i64_slice() else {
+                        return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false };
+                    };
+                    let use_late = has_agg_col && {
+                        let p = n.min(256);
+                        let hits: u32 = (0..p).map(|r| {
+                            (eval_fused_i64(ps_a[r], *val_a, *op_a) & eval_fused_i64(ps_b[r], *val_b, *op_b)) as u32
+                        }).sum();
+                        hits * 5 < p as u32
+                    };
+                    if use_late {
+                        late_mat_kernel!(
+                            |row: usize| (eval_fused_i64(ps_a[row], *val_a, *op_a) & eval_fused_i64(ps_b[row], *val_b, *op_b)) != 0,
+                            chunk, n, ops, sums, counts, mins, maxs);
+                    } else {
+                        fused_kernel!(
+                            |row: usize| eval_fused_i64(ps_a[row], *val_a, *op_a) & eval_fused_i64(ps_b[row], *val_b, *op_b),
+                            chunk, n, ops, sums, counts, mins, maxs);
                     }
                 }
                 FusedPred::Compound => {
