@@ -1831,8 +1831,62 @@ impl Database {
             let has_filter = sel.filter.is_some();
             let filter_pred = sel.filter.clone();
 
-            let mut group_map: AHashMap<(i64, i64, i64), usize> = AHashMap::new();
-            let mut group_keys: Vec<(i64, i64, i64)> = Vec::new();
+            let r12 = (range1 * range2) as u64;
+            let r2u = range2 as u64;
+            let (mn0, mn1, mn2) = (min0, min1, min2);
+
+            // COUNT-only fast path: single-pass, packed u64 key, u32 counter (no row_gidx intermediate)
+            if !has_filter && ops.len() == 1 && matches!(ops[0], AggOp::Count) {
+                let mut cnt_map: AHashMap<u64, u32> = AHashMap::new();
+                for chunk in chunks.iter() {
+                    let n = chunk.len();
+                    let mut b0 = [0i64; 2048];
+                    let mut b1 = [0i64; 2048];
+                    let mut b2 = [0i64; 2048];
+                    let k0s = match i64_as_slice(chunk.column(g0), &mut b0) { Some(s) => s, None => return None };
+                    let k1s = match i64_as_slice(chunk.column(g1), &mut b1) { Some(s) => s, None => return None };
+                    let k2s = match i64_as_slice(chunk.column(g2), &mut b2) { Some(s) => s, None => return None };
+                    for row in 0..n {
+                        let pk = ((k0s[row] - mn0) as u64) * r12
+                            + ((k1s[row] - mn1) as u64) * r2u
+                            + (k2s[row] - mn2) as u64;
+                        *cnt_map.entry(pk).or_insert(0u32) += 1;
+                    }
+                }
+                let mut out_columns = Vec::new();
+                let mut out_types = Vec::new();
+                for &gi_col in &sel.group_by_indices {
+                    let (name, dt) = &sel.table_schema[gi_col];
+                    out_columns.push(name.clone());
+                    out_types.push(*dt);
+                }
+                for (_, name, dt) in &sel.aggregates {
+                    out_columns.push(name.clone());
+                    out_types.push(*dt);
+                }
+                let mut rows: Vec<Vec<Value>> = Vec::with_capacity(cnt_map.len());
+                for (&pk, &cnt) in cnt_map.iter() {
+                    let k0 = (pk / r12) as i64 + mn0;
+                    let k1 = ((pk % r12) / r2u) as i64 + mn1;
+                    let k2 = (pk % r2u) as i64 + mn2;
+                    rows.push(vec![Value::Int(k0), Value::Int(k1), Value::Int(k2), Value::Int(cnt as i64)]);
+                }
+                rows.sort_by(|a, b| {
+                    for i in 0..3usize {
+                        let cmp = match (&a[i], &b[i]) {
+                            (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                            _ => std::cmp::Ordering::Equal,
+                        };
+                        if cmp != std::cmp::Ordering::Equal { return cmp; }
+                    }
+                    std::cmp::Ordering::Equal
+                });
+                return Some(QueryResult { columns: out_columns, types: out_types, rows });
+            }
+
+            // General multi-agg path with packed u64 key
+            let mut group_map: AHashMap<u64, usize> = AHashMap::new();
+            let mut group_keys: Vec<u64> = Vec::new();
             let mut hm_accum: Vec<f64> = Vec::new();
 
             for chunk in chunks.iter() {
@@ -1851,16 +1905,17 @@ impl Database {
                 let k1s = match i64_as_slice(chunk.column(g1), &mut buf1) { Some(s) => s, None => return None };
                 let k2s = match i64_as_slice(chunk.column(g2), &mut buf2) { Some(s) => s, None => return None };
 
-                // Pass 1: assign group indices via AHashMap lookup
                 let mut row_gidx = [usize::MAX; 2048];
                 for row in 0..n {
                     if mask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
-                    let key = (k0s[row], k1s[row], k2s[row]);
-                    let idx = if let Some(&i) = group_map.get(&key) {
+                    let pk = ((k0s[row] - mn0) as u64) * r12
+                        + ((k1s[row] - mn1) as u64) * r2u
+                        + (k2s[row] - mn2) as u64;
+                    let idx = if let Some(&i) = group_map.get(&pk) {
                         i
                     } else {
                         let i = group_keys.len();
-                        group_keys.push(key);
+                        group_keys.push(pk);
                         let old_len = hm_accum.len();
                         hm_accum.resize(old_len + slots_per_group, 0.0f64);
                         for (ai, op) in ops.iter().enumerate() {
@@ -1870,13 +1925,12 @@ impl Database {
                                 _ => {}
                             }
                         }
-                        group_map.insert(key, i);
+                        group_map.insert(pk, i);
                         i
                     };
                     row_gidx[row] = idx;
                 }
 
-                // Pass 2: update aggregates using precomputed row→group_idx
                 for (ai, op) in ops.iter().enumerate() {
                     let agg_off = ai * 2;
                     match *op {
@@ -1935,7 +1989,6 @@ impl Database {
                 }
             }
 
-            // Build output
             let mut out_columns = Vec::new();
             let mut out_types = Vec::new();
             for &gi_col in &sel.group_by_indices {
@@ -1948,7 +2001,10 @@ impl Database {
                 out_types.push(*dt);
             }
             let mut rows: Vec<Vec<Value>> = Vec::with_capacity(group_keys.len());
-            for (hgi, &(k0, k1, k2)) in group_keys.iter().enumerate() {
+            for (hgi, &pk) in group_keys.iter().enumerate() {
+                let k0 = (pk / r12) as i64 + mn0;
+                let k1 = ((pk % r12) / r2u) as i64 + mn1;
+                let k2 = (pk % r2u) as i64 + mn2;
                 let base = hgi * slots_per_group;
                 let mut row = Vec::with_capacity(3 + n_agg);
                 row.push(Value::Int(k0));
@@ -1981,8 +2037,7 @@ impl Database {
             });
             return Some(QueryResult { columns: out_columns, types: out_types, rows });
         }
-        // 3-key with small key space (≤1M groups): fall back to generic aggregate operator (TODO: dense 3D path)
-        if n_group_cols == 3 { return None; }
+        // 3-key with small key space (≤1M total slots): use dense 3D array below
 
         // Dense array: only for 1-key or 2-key GROUP BY
         let mut accum = vec![0.0f64; total_groups * slots_per_group];
@@ -2038,12 +2093,24 @@ impl Database {
                                 unsafe { *local.get_unchecked_mut((k - min0) as usize) += 1; }
                             }
                         }
-                    } else {
+                    } else if n_group_cols == 2 {
                         let mut buf_k1 = [0i64; 2048];
                         let k1s = match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => s, None => return Err(()) };
                         for (i, &k0) in k0s.iter().enumerate() {
                             if mask.as_ref().map_or(true, |(m, _)| m[i] != 0) {
                                 let gi = (k0 - min0) as usize * range1 + (k1s[i] - min1) as usize;
+                                unsafe { *local.get_unchecked_mut(gi) += 1; }
+                            }
+                        }
+                    } else {
+                        let mut buf_k1 = [0i64; 2048];
+                        let mut buf_k2 = [0i64; 2048];
+                        let k1s = match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => s, None => return Err(()) };
+                        let k2s = match i64_as_slice(chunk.column(g2), &mut buf_k2) { Some(s) => s, None => return Err(()) };
+                        let r12 = range1 * range2;
+                        for (i, &k0) in k0s.iter().enumerate() {
+                            if mask.as_ref().map_or(true, |(m, _)| m[i] != 0) {
+                                let gi = (k0 - min0) as usize * r12 + (k1s[i] - min1) as usize * range2 + (k2s[i] - min2) as usize;
                                 unsafe { *local.get_unchecked_mut(gi) += 1; }
                             }
                         }
@@ -2089,57 +2156,58 @@ impl Database {
                     } else { None };
                     let mut buf_k0 = [0i64; 2048];
                     let mut buf_k1 = [0i64; 2048];
+                    let mut buf_k2 = [0i64; 2048];
                     let k0s = match i64_as_slice(chunk.column(g0), &mut buf_k0) { Some(s) => s, None => return Err(()) };
-                    let k1s_opt: Option<&[i64]> = if n_group_cols == 2 {
+                    let k1s_opt: Option<&[i64]> = if n_group_cols >= 2 {
                         match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => Some(s), None => return Err(()) }
                     } else { None };
+                    let k2s_opt: Option<&[i64]> = if n_group_cols == 3 {
+                        match i64_as_slice(chunk.column(g2), &mut buf_k2) { Some(s) => Some(s), None => return Err(()) }
+                    } else { None };
+                    let r12p = range1 * range2;
+
+                    macro_rules! gi3 {
+                        ($row:expr) => {
+                            (k0s[$row] - min0) as usize * r12p
+                                + (k1s_opt.unwrap()[$row] - min1) as usize * range2
+                                + (k2s_opt.unwrap()[$row] - min2) as usize
+                        };
+                    }
+                    macro_rules! gi2 {
+                        ($row:expr) => {
+                            (k0s[$row] - min0) as usize * range1 + (k1s_opt.unwrap()[$row] - min1) as usize
+                        };
+                    }
+                    macro_rules! gi1 {
+                        ($row:expr) => { (k0s[$row] - min0) as usize };
+                    }
 
                     for (ai, op) in ops.iter().enumerate() {
                         let agg_off = ai * 2;
                         match *op {
                             AggOp::Count => {
-                                if n_group_cols == 1 {
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (k0s[row] - min0) as usize;
-                                            local_active[gi] = true;
-                                            local_accum[gi * slots_per_group + agg_off] += 1.0;
-                                        }
-                                    }
-                                } else {
-                                    let k1s = k1s_opt.unwrap();
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
-                                            local_active[gi] = true;
-                                            local_accum[gi * slots_per_group + agg_off] += 1.0;
-                                        }
+                                for row in 0..n {
+                                    if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
+                                        let gi = if n_group_cols == 1 { gi1!(row) }
+                                            else if n_group_cols == 2 { gi2!(row) }
+                                            else { gi3!(row) };
+                                        local_active[gi] = true;
+                                        local_accum[gi * slots_per_group + agg_off] += 1.0;
                                     }
                                 }
                             }
                             AggOp::SumF64(col) | AggOp::AvgF64(col) => {
                                 let vals = match chunk.column(col).as_f64_slice() { Some(s) => s, None => return Err(()) };
                                 let is_avg = matches!(*op, AggOp::AvgF64(_));
-                                if n_group_cols == 1 {
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (k0s[row] - min0) as usize;
-                                            local_active[gi] = true;
-                                            let base = gi * slots_per_group + agg_off;
-                                            local_accum[base] += vals[row];
-                                            if is_avg { local_accum[base + 1] += 1.0; }
-                                        }
-                                    }
-                                } else {
-                                    let k1s = k1s_opt.unwrap();  // &[i64] — Copy
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
-                                            local_active[gi] = true;
-                                            let base = gi * slots_per_group + agg_off;
-                                            local_accum[base] += vals[row];
-                                            if is_avg { local_accum[base + 1] += 1.0; }
-                                        }
+                                for row in 0..n {
+                                    if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
+                                        let gi = if n_group_cols == 1 { gi1!(row) }
+                                            else if n_group_cols == 2 { gi2!(row) }
+                                            else { gi3!(row) };
+                                        local_active[gi] = true;
+                                        let base = gi * slots_per_group + agg_off;
+                                        local_accum[base] += vals[row];
+                                        if is_avg { local_accum[base + 1] += 1.0; }
                                     }
                                 }
                             }
@@ -2147,26 +2215,15 @@ impl Database {
                                 let mut buf_vals = [0i64; 2048];
                                 let vals = match i64_as_slice(chunk.column(col), &mut buf_vals) { Some(s) => s, None => return Err(()) };
                                 let is_avg = matches!(*op, AggOp::AvgI64(_));
-                                if n_group_cols == 1 {
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (k0s[row] - min0) as usize;
-                                            local_active[gi] = true;
-                                            let base = gi * slots_per_group + agg_off;
-                                            local_accum[base] += vals[row] as f64;
-                                            if is_avg { local_accum[base + 1] += 1.0; }
-                                        }
-                                    }
-                                } else {
-                                    let k1s = k1s_opt.as_ref().unwrap();
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
-                                            local_active[gi] = true;
-                                            let base = gi * slots_per_group + agg_off;
-                                            local_accum[base] += vals[row] as f64;
-                                            if is_avg { local_accum[base + 1] += 1.0; }
-                                        }
+                                for row in 0..n {
+                                    if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
+                                        let gi = if n_group_cols == 1 { gi1!(row) }
+                                            else if n_group_cols == 2 { gi2!(row) }
+                                            else { gi3!(row) };
+                                        local_active[gi] = true;
+                                        let base = gi * slots_per_group + agg_off;
+                                        local_accum[base] += vals[row] as f64;
+                                        if is_avg { local_accum[base + 1] += 1.0; }
                                     }
                                 }
                             }
@@ -2176,26 +2233,15 @@ impl Database {
                                 let mut buf_min = [0i64; 2048];
                                 let i64_sl: Option<&[i64]> = if !is_f64 { i64_as_slice(chunk.column(col), &mut buf_min) } else { None };
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl.is_none() { return Err(()); }
-                                if n_group_cols == 1 {
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (k0s[row] - min0) as usize;
-                                            local_active[gi] = true;
-                                            let off = gi * slots_per_group + agg_off;
-                                            let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
-                                            if v < local_accum[off] { local_accum[off] = v; }
-                                        }
-                                    }
-                                } else {
-                                    let k1s = k1s_opt.unwrap();
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
-                                            local_active[gi] = true;
-                                            let off = gi * slots_per_group + agg_off;
-                                            let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
-                                            if v < local_accum[off] { local_accum[off] = v; }
-                                        }
+                                for row in 0..n {
+                                    if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
+                                        let gi = if n_group_cols == 1 { gi1!(row) }
+                                            else if n_group_cols == 2 { gi2!(row) }
+                                            else { gi3!(row) };
+                                        local_active[gi] = true;
+                                        let off = gi * slots_per_group + agg_off;
+                                        let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
+                                        if v < local_accum[off] { local_accum[off] = v; }
                                     }
                                 }
                             }
@@ -2205,26 +2251,15 @@ impl Database {
                                 let mut buf_max = [0i64; 2048];
                                 let i64_sl: Option<&[i64]> = if !is_f64 { i64_as_slice(chunk.column(col), &mut buf_max) } else { None };
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl.is_none() { return Err(()); }
-                                if n_group_cols == 1 {
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (k0s[row] - min0) as usize;
-                                            local_active[gi] = true;
-                                            let off = gi * slots_per_group + agg_off;
-                                            let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
-                                            if v > local_accum[off] { local_accum[off] = v; }
-                                        }
-                                    }
-                                } else {
-                                    let k1s = k1s_opt.unwrap();
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
-                                            local_active[gi] = true;
-                                            let off = gi * slots_per_group + agg_off;
-                                            let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
-                                            if v > local_accum[off] { local_accum[off] = v; }
-                                        }
+                                for row in 0..n {
+                                    if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
+                                        let gi = if n_group_cols == 1 { gi1!(row) }
+                                            else if n_group_cols == 2 { gi2!(row) }
+                                            else { gi3!(row) };
+                                        local_active[gi] = true;
+                                        let off = gi * slots_per_group + agg_off;
+                                        let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
+                                        if v > local_accum[off] { local_accum[off] = v; }
                                     }
                                 }
                             }
@@ -2277,57 +2312,52 @@ impl Database {
                     } else { None };
                     let mut buf_key0 = [0i64; 2048];
                     let mut buf_key1 = [0i64; 2048];
+                    let mut buf_key2 = [0i64; 2048];
                     let key0_slice: &[i64] = i64_as_slice(chunk.column(g0), &mut buf_key0)?;
-                    let key1_slice: Option<&[i64]> = if n_group_cols == 2 {
+                    let key1_slice: Option<&[i64]> = if n_group_cols >= 2 {
                         Some(i64_as_slice(chunk.column(g1), &mut buf_key1)?)
                     } else { None };
+                    let key2_slice: Option<&[i64]> = if n_group_cols == 3 {
+                        Some(i64_as_slice(chunk.column(g2), &mut buf_key2)?)
+                    } else { None };
+                    let r12s = range1 * range2;
+
+                    macro_rules! seq_gi {
+                        ($row:expr) => {
+                            if n_group_cols == 1 {
+                                (key0_slice[$row] - min0) as usize
+                            } else if n_group_cols == 2 {
+                                (key0_slice[$row] - min0) as usize * range1 + (key1_slice.unwrap()[$row] - min1) as usize
+                            } else {
+                                (key0_slice[$row] - min0) as usize * r12s
+                                    + (key1_slice.unwrap()[$row] - min1) as usize * range2
+                                    + (key2_slice.unwrap()[$row] - min2) as usize
+                            }
+                        };
+                    }
 
                     for (ai, op) in ops.iter().enumerate() {
                         let agg_off = ai * 2;
                         match *op {
                             AggOp::Count => {
-                                if n_group_cols == 1 {
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (key0_slice[row] - min0) as usize;
-                                            group_active[gi] = true;
-                                            accum[gi * slots_per_group + agg_off] += 1.0;
-                                        }
-                                    }
-                                } else {
-                                    let k1s = key1_slice.unwrap();
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (key0_slice[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
-                                            group_active[gi] = true;
-                                            accum[gi * slots_per_group + agg_off] += 1.0;
-                                        }
+                                for row in 0..n {
+                                    if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
+                                        let gi = seq_gi!(row);
+                                        group_active[gi] = true;
+                                        accum[gi * slots_per_group + agg_off] += 1.0;
                                     }
                                 }
                             }
                             AggOp::SumF64(col) | AggOp::AvgF64(col) => {
                                 let vals = chunk.column(col).as_f64_slice()?;
                                 let is_avg = matches!(*op, AggOp::AvgF64(_));
-                                if n_group_cols == 1 {
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (key0_slice[row] - min0) as usize;
-                                            group_active[gi] = true;
-                                            let base = gi * slots_per_group + agg_off;
-                                            accum[base] += vals[row];
-                                            if is_avg { accum[base + 1] += 1.0; }
-                                        }
-                                    }
-                                } else {
-                                    let k1s = key1_slice.unwrap();
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (key0_slice[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
-                                            group_active[gi] = true;
-                                            let base = gi * slots_per_group + agg_off;
-                                            accum[base] += vals[row];
-                                            if is_avg { accum[base + 1] += 1.0; }
-                                        }
+                                for row in 0..n {
+                                    if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
+                                        let gi = seq_gi!(row);
+                                        group_active[gi] = true;
+                                        let base = gi * slots_per_group + agg_off;
+                                        accum[base] += vals[row];
+                                        if is_avg { accum[base + 1] += 1.0; }
                                     }
                                 }
                             }
@@ -2335,26 +2365,13 @@ impl Database {
                                 let mut buf_vals = [0i64; 2048];
                                 let vals: &[i64] = i64_as_slice(chunk.column(col), &mut buf_vals)?;
                                 let is_avg = matches!(*op, AggOp::AvgI64(_));
-                                if n_group_cols == 1 {
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (key0_slice[row] - min0) as usize;
-                                            group_active[gi] = true;
-                                            let base = gi * slots_per_group + agg_off;
-                                            accum[base] += vals[row] as f64;
-                                            if is_avg { accum[base + 1] += 1.0; }
-                                        }
-                                    }
-                                } else {
-                                    let k1s = key1_slice.unwrap();
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (key0_slice[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
-                                            group_active[gi] = true;
-                                            let base = gi * slots_per_group + agg_off;
-                                            accum[base] += vals[row] as f64;
-                                            if is_avg { accum[base + 1] += 1.0; }
-                                        }
+                                for row in 0..n {
+                                    if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
+                                        let gi = seq_gi!(row);
+                                        group_active[gi] = true;
+                                        let base = gi * slots_per_group + agg_off;
+                                        accum[base] += vals[row] as f64;
+                                        if is_avg { accum[base + 1] += 1.0; }
                                     }
                                 }
                             }
@@ -2364,26 +2381,13 @@ impl Database {
                                 let mut buf_min = [0i64; 2048];
                                 let i64_sl_min: Option<&[i64]> = if !is_f64 { i64_as_slice(chunk.column(col), &mut buf_min) } else { None };
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl_min.is_none() { return None; }
-                                if n_group_cols == 1 {
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (key0_slice[row] - min0) as usize;
-                                            group_active[gi] = true;
-                                            let off = gi * slots_per_group + agg_off;
-                                            let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl_min.unwrap()[row] as f64 };
-                                            if v < accum[off] { accum[off] = v; }
-                                        }
-                                    }
-                                } else {
-                                    let k1s = key1_slice.unwrap();
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (key0_slice[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
-                                            group_active[gi] = true;
-                                            let off = gi * slots_per_group + agg_off;
-                                            let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl_min.unwrap()[row] as f64 };
-                                            if v < accum[off] { accum[off] = v; }
-                                        }
+                                for row in 0..n {
+                                    if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
+                                        let gi = seq_gi!(row);
+                                        group_active[gi] = true;
+                                        let off = gi * slots_per_group + agg_off;
+                                        let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl_min.unwrap()[row] as f64 };
+                                        if v < accum[off] { accum[off] = v; }
                                     }
                                 }
                             }
@@ -2393,26 +2397,13 @@ impl Database {
                                 let mut buf_max = [0i64; 2048];
                                 let i64_sl: Option<&[i64]> = if !is_f64 { i64_as_slice(chunk.column(col), &mut buf_max) } else { None };
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl.is_none() { return None; }
-                                if n_group_cols == 1 {
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (key0_slice[row] - min0) as usize;
-                                            group_active[gi] = true;
-                                            let off = gi * slots_per_group + agg_off;
-                                            let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
-                                            if v > accum[off] { accum[off] = v; }
-                                        }
-                                    }
-                                } else {
-                                    let k1s = key1_slice.unwrap();
-                                    for row in 0..n {
-                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
-                                            let gi = (key0_slice[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
-                                            group_active[gi] = true;
-                                            let off = gi * slots_per_group + agg_off;
-                                            let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
-                                            if v > accum[off] { accum[off] = v; }
-                                        }
+                                for row in 0..n {
+                                    if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
+                                        let gi = seq_gi!(row);
+                                        group_active[gi] = true;
+                                        let off = gi * slots_per_group + agg_off;
+                                        let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
+                                        if v > accum[off] { accum[off] = v; }
                                     }
                                 }
                             }
@@ -2441,7 +2432,15 @@ impl Database {
             let base = gi * slots_per_group;
             let mut row = Vec::with_capacity(n_group_cols + n_agg);
 
-            if n_group_cols == 2 {
+            if n_group_cols == 3 {
+                let r12 = range1 * range2;
+                let k0 = min0 + (gi / r12) as i64;
+                let k1 = min1 + ((gi / range2) % range1) as i64;
+                let k2 = min2 + (gi % range2) as i64;
+                row.push(Value::Int(k0));
+                row.push(Value::Int(k1));
+                row.push(Value::Int(k2));
+            } else if n_group_cols == 2 {
                 let k0 = min0 + (gi / range1) as i64;
                 let k1 = min1 + (gi % range1) as i64;
                 row.push(Value::Int(k0));

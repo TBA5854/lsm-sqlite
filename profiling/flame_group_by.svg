@@ -1,0 +1,491 @@
+<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg version="1.1" width="1200" height="198" onload="init(evt)" viewBox="0 0 1200 198" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:fg="http://github.com/jonhoo/inferno"><!--Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples.--><!--NOTES: --><defs><linearGradient id="background" y1="0" y2="1" x1="0" x2="0"><stop stop-color="#eeeeee" offset="5%"/><stop stop-color="#eeeeb0" offset="95%"/></linearGradient></defs><style type="text/css">
+text { font-family:monospace; font-size:12px }
+#title { text-anchor:middle; font-size:17px; }
+#matched { text-anchor:end; }
+#search { text-anchor:end; opacity:0.1; cursor:pointer; }
+#search:hover, #search.show { opacity:1; }
+#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+#unzoom { cursor:pointer; }
+#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+.hide { display:none; }
+.parent { opacity:0.5; }
+</style><script type="text/ecmascript"><![CDATA[
+        var nametype = 'Function:';
+        var fontsize = 12;
+        var fontwidth = 0.59;
+        var xpad = 10;
+        var inverted = false;
+        var searchcolor = 'rgb(230,0,230)';
+        var fluiddrawing = true;
+        var truncate_text_right = false;
+    ]]><![CDATA["use strict";
+var details, searchbtn, unzoombtn, matchedtxt, svg, searching, frames, known_font_width;
+function init(evt) {
+    details = document.getElementById("details").firstChild;
+    searchbtn = document.getElementById("search");
+    unzoombtn = document.getElementById("unzoom");
+    matchedtxt = document.getElementById("matched");
+    svg = document.getElementsByTagName("svg")[0];
+    frames = document.getElementById("frames");
+    known_font_width = get_monospace_width(frames);
+    total_samples = parseInt(frames.attributes.total_samples.value);
+    searching = 0;
+
+    // Use GET parameters to restore a flamegraph's state.
+    var restore_state = function() {
+        var params = get_params();
+        if (params.x && params.y)
+            zoom(find_group(document.querySelector('[*|x="' + params.x + '"][y="' + params.y + '"]')));
+        if (params.s)
+            search(params.s);
+    };
+
+    if (fluiddrawing) {
+        // Make width dynamic so the SVG fits its parent's width.
+        svg.removeAttribute("width");
+        // Edge requires us to have a viewBox that gets updated with size changes.
+        var isEdge = /Edge\/\d./i.test(navigator.userAgent);
+        if (!isEdge) {
+            svg.removeAttribute("viewBox");
+        }
+        var update_for_width_change = function() {
+            if (isEdge) {
+                svg.attributes.viewBox.value = "0 0 " + svg.width.baseVal.value + " " + svg.height.baseVal.value;
+            }
+
+            // Keep consistent padding on left and right of frames container.
+            frames.attributes.width.value = svg.width.baseVal.value - xpad * 2;
+
+            // Text truncation needs to be adjusted for the current width.
+            update_text_for_elements(frames.children);
+
+            // Keep search elements at a fixed distance from right edge.
+            var svgWidth = svg.width.baseVal.value;
+            searchbtn.attributes.x.value = svgWidth - xpad;
+            matchedtxt.attributes.x.value = svgWidth - xpad;
+        };
+        window.addEventListener('resize', function() {
+            update_for_width_change();
+        });
+        // This needs to be done asynchronously for Safari to work.
+        setTimeout(function() {
+            unzoom();
+            update_for_width_change();
+            restore_state();
+        }, 0);
+    } else {
+        restore_state();
+    }
+}
+// event listeners
+window.addEventListener("click", function(e) {
+    var target = find_group(e.target);
+    if (target) {
+        if (target.nodeName == "a") {
+            if (e.ctrlKey === false) return;
+            e.preventDefault();
+        }
+        if (target.classList.contains("parent")) unzoom();
+        zoom(target);
+
+        // set parameters for zoom state
+        var el = target.querySelector("rect");
+        if (el && el.attributes && el.attributes.y && el.attributes["fg:x"]) {
+            var params = get_params()
+            params.x = el.attributes["fg:x"].value;
+            params.y = el.attributes.y.value;
+            history.replaceState(null, null, parse_params(params));
+        }
+    }
+    else if (e.target.id == "unzoom") {
+        unzoom();
+
+        // remove zoom state
+        var params = get_params();
+        if (params.x) delete params.x;
+        if (params.y) delete params.y;
+        history.replaceState(null, null, parse_params(params));
+    }
+    else if (e.target.id == "search") search_prompt();
+}, false)
+// mouse-over for info
+// show
+window.addEventListener("mouseover", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = nametype + " " + g_to_text(target);
+}, false)
+// clear
+window.addEventListener("mouseout", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = ' ';
+}, false)
+// ctrl-F for search
+window.addEventListener("keydown",function (e) {
+    if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+        e.preventDefault();
+        search_prompt();
+    }
+}, false)
+// functions
+function get_params() {
+    var params = {};
+    var paramsarr = window.location.search.substr(1).split('&');
+    for (var i = 0; i < paramsarr.length; ++i) {
+        var tmp = paramsarr[i].split("=");
+        if (!tmp[0] || !tmp[1]) continue;
+        params[tmp[0]]  = decodeURIComponent(tmp[1]);
+    }
+    return params;
+}
+function parse_params(params) {
+    var uri = "?";
+    for (var key in params) {
+        uri += key + '=' + encodeURIComponent(params[key]) + '&';
+    }
+    if (uri.slice(-1) == "&")
+        uri = uri.substring(0, uri.length - 1);
+    if (uri == '?')
+        uri = window.location.href.split('?')[0];
+    return uri;
+}
+function find_child(node, selector) {
+    var children = node.querySelectorAll(selector);
+    if (children.length) return children[0];
+    return;
+}
+function find_group(node) {
+    var parent = node.parentElement;
+    if (!parent) return;
+    if (parent.id == "frames") return node;
+    return find_group(parent);
+}
+function orig_save(e, attr, val) {
+    if (e.attributes["fg:orig_" + attr] != undefined) return;
+    if (e.attributes[attr] == undefined) return;
+    if (val == undefined) val = e.attributes[attr].value;
+    e.setAttribute("fg:orig_" + attr, val);
+}
+function orig_load(e, attr) {
+    if (e.attributes["fg:orig_"+attr] == undefined) return;
+    e.attributes[attr].value = e.attributes["fg:orig_" + attr].value;
+    e.removeAttribute("fg:orig_" + attr);
+}
+function g_to_text(e) {
+    var text = find_child(e, "title").firstChild.nodeValue;
+    return (text)
+}
+function g_to_func(e) {
+    var func = g_to_text(e);
+    // if there's any manipulation we want to do to the function
+    // name before it's searched, do it here before returning.
+    return (func);
+}
+function get_monospace_width(frames) {
+    // Given the id="frames" element, return the width of text characters if
+    // this is a monospace font, otherwise return 0.
+    text = find_child(frames.children[0], "text");
+    originalContent = text.textContent;
+    text.textContent = "!";
+    bangWidth = text.getComputedTextLength();
+    text.textContent = "W";
+    wWidth = text.getComputedTextLength();
+    text.textContent = originalContent;
+    if (bangWidth === wWidth) {
+        return bangWidth;
+    } else {
+        return 0;
+    }
+}
+function update_text_for_elements(elements) {
+    // In order to render quickly in the browser, you want to do one pass of
+    // reading attributes, and one pass of mutating attributes. See
+    // https://web.dev/avoid-large-complex-layouts-and-layout-thrashing/ for details.
+
+    // Fall back to inefficient calculation, if we're variable-width font.
+    // TODO This should be optimized somehow too.
+    if (known_font_width === 0) {
+        for (var i = 0; i < elements.length; i++) {
+            update_text(elements[i]);
+        }
+        return;
+    }
+
+    var textElemNewAttributes = [];
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var r = find_child(e, "rect");
+        var t = find_child(e, "text");
+        var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+        var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+        var newX = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+        // Smaller than this size won't fit anything
+        if (w < 2 * known_font_width) {
+            textElemNewAttributes.push([newX, ""]);
+            continue;
+        }
+
+        // Fit in full text width
+        if (txt.length * known_font_width < w) {
+            textElemNewAttributes.push([newX, txt]);
+            continue;
+        }
+
+        var substringLength = Math.floor(w / known_font_width) - 2;
+        if (truncate_text_right) {
+            // Truncate the right side of the text.
+            textElemNewAttributes.push([newX, txt.substring(0, substringLength) + ".."]);
+            continue;
+        } else {
+            // Truncate the left side of the text.
+            textElemNewAttributes.push([newX, ".." + txt.substring(txt.length - substringLength, txt.length)]);
+            continue;
+        }
+    }
+
+    console.assert(textElemNewAttributes.length === elements.length, "Resize failed, please file a bug at https://github.com/jonhoo/inferno/");
+
+    // Now that we know new textContent, set it all in one go so we don't refresh a bazillion times.
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var values = textElemNewAttributes[i];
+        var t = find_child(e, "text");
+        t.attributes.x.value = values[0];
+        t.textContent = values[1];
+    }
+}
+
+function update_text(e) {
+    var r = find_child(e, "rect");
+    var t = find_child(e, "text");
+    var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+    var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+    t.attributes.x.value = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+    // Smaller than this size won't fit anything
+    if (w < 2 * fontsize * fontwidth) {
+        t.textContent = "";
+        return;
+    }
+    t.textContent = txt;
+    // Fit in full text width
+    if (t.getComputedTextLength() < w)
+        return;
+    if (truncate_text_right) {
+        // Truncate the right side of the text.
+        for (var x = txt.length - 2; x > 0; x--) {
+            if (t.getSubStringLength(0, x + 2) <= w) {
+                t.textContent = txt.substring(0, x) + "..";
+                return;
+            }
+        }
+    } else {
+        // Truncate the left side of the text.
+        for (var x = 2; x < txt.length; x++) {
+            if (t.getSubStringLength(x - 2, txt.length) <= w) {
+                t.textContent = ".." + txt.substring(x, txt.length);
+                return;
+            }
+        }
+    }
+    t.textContent = "";
+}
+// zoom
+function zoom_reset(e) {
+    if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * parseInt(e.attributes["fg:x"].value) / total_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / total_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_reset(c[i]);
+    }
+}
+function zoom_child(e, x, zoomed_width_samples) {
+    if (e.tagName == "text") {
+        var parent_x = parseFloat(find_child(e.parentNode, "rect[x]").attributes.x.value);
+        e.attributes.x.value = format_percent(parent_x + (100 * 3 / frames.attributes.width.value));
+    } else if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * (parseInt(e.attributes["fg:x"].value) - x) / zoomed_width_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / zoomed_width_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_child(c[i], x, zoomed_width_samples);
+    }
+}
+function zoom_parent(e) {
+    if (e.attributes) {
+        if (e.attributes.x != undefined) {
+            e.attributes.x.value = "0.0%";
+        }
+        if (e.attributes.width != undefined) {
+            e.attributes.width.value = "100.0%";
+        }
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_parent(c[i]);
+    }
+}
+function zoom(node) {
+    var attr = find_child(node, "rect").attributes;
+    var width = parseInt(attr["fg:w"].value);
+    var xmin = parseInt(attr["fg:x"].value);
+    var xmax = xmin + width;
+    var ymin = parseFloat(attr.y.value);
+    unzoombtn.classList.remove("hide");
+    var el = frames.children;
+    var to_update_text = [];
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        var a = find_child(e, "rect").attributes;
+        var ex = parseInt(a["fg:x"].value);
+        var ew = parseInt(a["fg:w"].value);
+        // Is it an ancestor
+        if (!inverted) {
+            var upstack = parseFloat(a.y.value) > ymin;
+        } else {
+            var upstack = parseFloat(a.y.value) < ymin;
+        }
+        if (upstack) {
+            // Direct ancestor
+            if (ex <= xmin && (ex+ew) >= xmax) {
+                e.classList.add("parent");
+                zoom_parent(e);
+                to_update_text.push(e);
+            }
+            // not in current path
+            else
+                e.classList.add("hide");
+        }
+        // Children maybe
+        else {
+            // no common path
+            if (ex < xmin || ex >= xmax) {
+                e.classList.add("hide");
+            }
+            else {
+                zoom_child(e, xmin, width);
+                to_update_text.push(e);
+            }
+        }
+    }
+    update_text_for_elements(to_update_text);
+}
+function unzoom() {
+    unzoombtn.classList.add("hide");
+    var el = frames.children;
+    for(var i = 0; i < el.length; i++) {
+        el[i].classList.remove("parent");
+        el[i].classList.remove("hide");
+        zoom_reset(el[i]);
+    }
+    update_text_for_elements(el);
+}
+// search
+function reset_search() {
+    var el = document.querySelectorAll("#frames rect");
+    for (var i = 0; i < el.length; i++) {
+        orig_load(el[i], "fill")
+    }
+    var params = get_params();
+    delete params.s;
+    history.replaceState(null, null, parse_params(params));
+}
+function search_prompt() {
+    if (!searching) {
+        var term = prompt("Enter a search term (regexp " +
+            "allowed, eg: ^ext4_)", "");
+        if (term != null) {
+            search(term)
+        }
+    } else {
+        reset_search();
+        searching = 0;
+        searchbtn.classList.remove("show");
+        searchbtn.firstChild.nodeValue = "Search"
+        matchedtxt.classList.add("hide");
+        matchedtxt.firstChild.nodeValue = ""
+    }
+}
+function search(term) {
+    var re = new RegExp(term);
+    var el = frames.children;
+    var matches = new Object();
+    var maxwidth = 0;
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        // Skip over frames which are either not visible, or below the zoomed-to frame
+        if (e.classList.contains("hide") || e.classList.contains("parent")) {
+            continue;
+        }
+        var func = g_to_func(e);
+        var rect = find_child(e, "rect");
+        if (func == null || rect == null)
+            continue;
+        // Save max width. Only works as we have a root frame
+        var w = parseInt(rect.attributes["fg:w"].value);
+        if (w > maxwidth)
+            maxwidth = w;
+        if (func.match(re)) {
+            // highlight
+            var x = parseInt(rect.attributes["fg:x"].value);
+            orig_save(rect, "fill");
+            rect.attributes.fill.value = searchcolor;
+            // remember matches
+            if (matches[x] == undefined) {
+                matches[x] = w;
+            } else {
+                if (w > matches[x]) {
+                    // overwrite with parent
+                    matches[x] = w;
+                }
+            }
+            searching = 1;
+        }
+    }
+    if (!searching)
+        return;
+    var params = get_params();
+    params.s = term;
+    history.replaceState(null, null, parse_params(params));
+
+    searchbtn.classList.add("show");
+    searchbtn.firstChild.nodeValue = "Reset Search";
+    // calculate percent matched, excluding vertical overlap
+    var count = 0;
+    var lastx = -1;
+    var lastw = 0;
+    var keys = Array();
+    for (k in matches) {
+        if (matches.hasOwnProperty(k))
+            keys.push(k);
+    }
+    // sort the matched frames by their x location
+    // ascending, then width descending
+    keys.sort(function(a, b){
+        return a - b;
+    });
+    // Step through frames saving only the biggest bottom-up frames
+    // thanks to the sort order. This relies on the tree property
+    // where children are always smaller than their parents.
+    for (var k in keys) {
+        var x = parseInt(keys[k]);
+        var w = matches[keys[k]];
+        if (x >= lastx + lastw) {
+            count += w;
+            lastx = x;
+            lastw = w;
+        }
+    }
+    // display matched percent
+    matchedtxt.classList.remove("hide");
+    var pct = 100 * count / maxwidth;
+    if (pct != 100) pct = pct.toFixed(1);
+    matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+}
+function format_percent(n) {
+    return n.toFixed(4) + "%";
+}
+]]></script><rect x="0" y="0" width="100%" height="198" fill="url(#background)"/><text id="title" fill="rgb(0,0,0)" x="50.0000%" y="24.00">Flame Graph</text><text id="details" fill="rgb(0,0,0)" x="10" y="181.00"> </text><text id="unzoom" class="hide" fill="rgb(0,0,0)" x="10" y="24.00">Reset Zoom</text><text id="search" fill="rgb(0,0,0)" x="1190" y="24.00">Search</text><text id="matched" fill="rgb(0,0,0)" x="1190" y="181.00"> </text><svg id="frames" x="10" width="1180" total_samples="97264874"><g><title>&lt;T as alloc::vec::spec_from_elem::SpecFromElem&gt;::from_elem (2,329,133 samples, 2.39%)</title><rect x="0.0000%" y="117" width="2.3946%" height="15" fill="rgb(227,0,7)" fg:x="0" fg:w="2329133"/><text x="0.2500%" y="127.50">&lt;T..</text></g><g><title>[libc.so.6] (2,329,133 samples, 2.39%)</title><rect x="0.0000%" y="101" width="2.3946%" height="15" fill="rgb(217,0,24)" fg:x="0" fg:w="2329133"/><text x="0.2500%" y="111.50">[l..</text></g><g><title>[libc.so.6] (2,329,133 samples, 2.39%)</title><rect x="0.0000%" y="85" width="2.3946%" height="15" fill="rgb(221,193,54)" fg:x="0" fg:w="2329133"/><text x="0.2500%" y="95.50">[l..</text></g><g><title>&lt;core::iter::adapters::cloned::Cloned&lt;I&gt; as core::iter::traits::iterator::Iterator&gt;::fold (1,987,779 samples, 2.04%)</title><rect x="2.3946%" y="117" width="2.0437%" height="15" fill="rgb(248,212,6)" fg:x="2329133" fg:w="1987779"/><text x="2.6446%" y="127.50">&lt;..</text></g><g><title>lsm::database::Database::execute_insert (2,157,556 samples, 2.22%)</title><rect x="4.4383%" y="101" width="2.2182%" height="15" fill="rgb(208,68,35)" fg:x="4316912" fg:w="2157556"/><text x="4.6883%" y="111.50">l..</text></g><g><title>lsm::storage::columnar::page_writer::ColumnPageWriter::write_row_group (2,157,556 samples, 2.22%)</title><rect x="4.4383%" y="85" width="2.2182%" height="15" fill="rgb(232,128,0)" fg:x="4316912" fg:w="2157556"/><text x="4.6883%" y="95.50">l..</text></g><g><title>lsm::query::sql_parser::SqlParser::expect (2,613,981 samples, 2.69%)</title><rect x="6.6565%" y="101" width="2.6875%" height="15" fill="rgb(207,160,47)" fg:x="6474468" fg:w="2613981"/><text x="6.9065%" y="111.50">ls..</text></g><g><title>[libc.so.6] (5,273,041 samples, 5.42%)</title><rect x="4.4383%" y="117" width="5.4213%" height="15" fill="rgb(228,23,34)" fg:x="4316912" fg:w="5273041"/><text x="4.6883%" y="127.50">[libc.s..</text></g><g><title>lsm::storage::columnar::page_reader::ColumnPageReader::read_column_i64 (501,504 samples, 0.52%)</title><rect x="9.3440%" y="101" width="0.5156%" height="15" fill="rgb(218,30,26)" fg:x="9088449" fg:w="501504"/><text x="9.5940%" y="111.50"></text></g><g><title>&lt;core::hash::sip::Hasher&lt;S&gt; as core::hash::Hasher&gt;::write (6,447,021 samples, 6.63%)</title><rect x="9.8596%" y="101" width="6.6283%" height="15" fill="rgb(220,122,19)" fg:x="9589953" fg:w="6447021"/><text x="10.1096%" y="111.50">&lt;core::ha..</text></g><g><title>&lt;core::iter::adapters::map::Map&lt;I,F&gt; as core::iter::traits::iterator::Iterator&gt;::fold (2,561,068 samples, 2.63%)</title><rect x="16.4879%" y="101" width="2.6331%" height="15" fill="rgb(250,228,42)" fg:x="16036974" fg:w="2561068"/><text x="16.7379%" y="111.50">&lt;c..</text></g><g><title>[libc.so.6] (846,713 samples, 0.87%)</title><rect x="19.1210%" y="101" width="0.8705%" height="15" fill="rgb(240,193,28)" fg:x="18598042" fg:w="846713"/><text x="19.3710%" y="111.50"></text></g><g><title>__default_morecore (846,713 samples, 0.87%)</title><rect x="19.1210%" y="85" width="0.8705%" height="15" fill="rgb(216,20,37)" fg:x="18598042" fg:w="846713"/><text x="19.3710%" y="95.50"></text></g><g><title>__sbrk (846,713 samples, 0.87%)</title><rect x="19.1210%" y="69" width="0.8705%" height="15" fill="rgb(206,188,39)" fg:x="18598042" fg:w="846713"/><text x="19.3710%" y="79.50"></text></g><g><title>lsm::query::sql_parser::SqlParser::parse_expr_list (846,713 samples, 0.87%)</title><rect x="19.1210%" y="53" width="0.8705%" height="15" fill="rgb(217,207,13)" fg:x="18598042" fg:w="846713"/><text x="19.3710%" y="63.50"></text></g><g><title>alloc::raw_vec::RawVecInner&lt;A&gt;::reserve::do_reserve_and_handle (1,803,935 samples, 1.85%)</title><rect x="19.9915%" y="101" width="1.8547%" height="15" fill="rgb(231,73,38)" fg:x="19444755" fg:w="1803935"/><text x="20.2415%" y="111.50">a..</text></g><g><title>core::ptr::drop_in_place&lt;lsm::types::Value&gt; (501,504 samples, 0.52%)</title><rect x="21.8462%" y="101" width="0.5156%" height="15" fill="rgb(225,20,46)" fg:x="21248690" fg:w="501504"/><text x="22.0962%" y="111.50"></text></g><g><title>hashbrown::map::HashMap&lt;K,V,S,A&gt;::insert (2,231,065 samples, 2.29%)</title><rect x="22.3618%" y="101" width="2.2938%" height="15" fill="rgb(210,31,41)" fg:x="21750194" fg:w="2231065"/><text x="22.6118%" y="111.50">h..</text></g><g><title>lsm::execution::pipeline::Pipeline::execute (6,647,726 samples, 6.83%)</title><rect x="24.6556%" y="101" width="6.8347%" height="15" fill="rgb(221,200,47)" fg:x="23981259" fg:w="6647726"/><text x="24.9056%" y="111.50">lsm::exec..</text></g><g><title>&lt;lsm::execution::operators::aggregate::HashAggregateOperator as lsm::execution::pipeline::PhysicalOperator&gt;::execute (6,647,726 samples, 6.83%)</title><rect x="24.6556%" y="85" width="6.8347%" height="15" fill="rgb(226,26,5)" fg:x="23981259" fg:w="6647726"/><text x="24.9056%" y="95.50">&lt;lsm::exe..</text></g><g><title>lsm::query::sql_parser::SqlParser::parse_comparison_expr (1,079,191 samples, 1.11%)</title><rect x="31.4903%" y="101" width="1.1095%" height="15" fill="rgb(249,33,26)" fg:x="30628985" fg:w="1079191"/><text x="31.7403%" y="111.50"></text></g><g><title>lsm::storage::columnar::encoding::bitpack::BitPackDecoder::decode_i64 (11,932,288 samples, 12.27%)</title><rect x="32.5998%" y="101" width="12.2678%" height="15" fill="rgb(235,183,28)" fg:x="31708176" fg:w="11932288"/><text x="32.8498%" y="111.50">lsm::storage::colu..</text></g><g><title>[unknown] (36,166,753 samples, 37.18%)</title><rect x="9.8596%" y="117" width="37.1838%" height="15" fill="rgb(221,5,38)" fg:x="9589953" fg:w="36166753"/><text x="10.1096%" y="127.50">[unknown]</text></g><g><title>lsm::utils::aligned_vec::AlignedVec&lt;T&gt;::push (2,116,242 samples, 2.18%)</title><rect x="44.8677%" y="101" width="2.1758%" height="15" fill="rgb(247,18,42)" fg:x="43640464" fg:w="2116242"/><text x="45.1177%" y="111.50">l..</text></g><g><title>core::hash::BuildHasher::hash_one (10,501,391 samples, 10.80%)</title><rect x="47.0434%" y="117" width="10.7967%" height="15" fill="rgb(241,131,45)" fg:x="45756706" fg:w="10501391"/><text x="47.2934%" y="127.50">core::hash::Buil..</text></g><g><title>core::ptr::drop_in_place&lt;lsm::types::Value&gt; (501,504 samples, 0.52%)</title><rect x="57.8401%" y="117" width="0.5156%" height="15" fill="rgb(249,31,29)" fg:x="56258097" fg:w="501504"/><text x="58.0901%" y="127.50"></text></g><g><title>alloc::str::&lt;impl str&gt;::to_uppercase (655,997 samples, 0.67%)</title><rect x="58.3557%" y="101" width="0.6744%" height="15" fill="rgb(225,111,53)" fg:x="56759601" fg:w="655997"/><text x="58.6057%" y="111.50"></text></g><g><title>lsm::database::Database::execute_sql (2,301,246 samples, 2.37%)</title><rect x="58.3557%" y="117" width="2.3660%" height="15" fill="rgb(238,160,17)" fg:x="56759601" fg:w="2301246"/><text x="58.6057%" y="127.50">ls..</text></g><g><title>lsm::query::binder::Binder::bind (1,645,249 samples, 1.69%)</title><rect x="59.0301%" y="101" width="1.6915%" height="15" fill="rgb(214,148,48)" fg:x="57415598" fg:w="1645249"/><text x="59.2801%" y="111.50"></text></g><g><title>lsm::query::sql_parser::SqlParser::parse_comparison_expr (2,322,169 samples, 2.39%)</title><rect x="60.7217%" y="117" width="2.3875%" height="15" fill="rgb(232,36,49)" fg:x="59060847" fg:w="2322169"/><text x="60.9717%" y="127.50">ls..</text></g><g><title>lsm::query::sql_parser::SqlParser::parse_multiplication_expr (4,184,096 samples, 4.30%)</title><rect x="63.1091%" y="117" width="4.3018%" height="15" fill="rgb(209,103,24)" fg:x="61383016" fg:w="4184096"/><text x="63.3591%" y="127.50">lsm::..</text></g><g><title>lsm::storage::columnar::compression::decompress (18,991,498 samples, 19.53%)</title><rect x="67.4109%" y="117" width="19.5255%" height="15" fill="rgb(229,88,8)" fg:x="65567112" fg:w="18991498"/><text x="67.6609%" y="127.50">lsm::storage::columnar::compres..</text></g><g><title>lsm::storage::columnar::encoding::bitpack::BitPackDecoder::decode_i64 (8,466,154 samples, 8.70%)</title><rect x="86.9364%" y="117" width="8.7042%" height="15" fill="rgb(213,181,19)" fg:x="84558610" fg:w="8466154"/><text x="87.1864%" y="127.50">lsm::storage..</text></g><g><title>lsm::storage::page::PageAllocator::initialize_free_list (444,281 samples, 0.46%)</title><rect x="95.6407%" y="117" width="0.4568%" height="15" fill="rgb(254,191,54)" fg:x="93024764" fg:w="444281"/><text x="95.8907%" y="127.50"></text></g><g><title>main (501,504 samples, 0.52%)</title><rect x="96.0974%" y="117" width="0.5156%" height="15" fill="rgb(241,83,37)" fg:x="93469045" fg:w="501504"/><text x="96.3474%" y="127.50"></text></g><g><title>std::rt::lang_start_internal (501,504 samples, 0.52%)</title><rect x="96.0974%" y="101" width="0.5156%" height="15" fill="rgb(233,36,39)" fg:x="93469045" fg:w="501504"/><text x="96.3474%" y="111.50"></text></g><g><title>pthread_getattr_np (501,504 samples, 0.52%)</title><rect x="96.0974%" y="85" width="0.5156%" height="15" fill="rgb(226,3,54)" fg:x="93469045" fg:w="501504"/><text x="96.3474%" y="95.50"></text></g><g><title>__isoc23_sscanf (501,504 samples, 0.52%)</title><rect x="96.0974%" y="69" width="0.5156%" height="15" fill="rgb(245,192,40)" fg:x="93469045" fg:w="501504"/><text x="96.3474%" y="79.50"></text></g><g><title>[libc.so.6] (501,504 samples, 0.52%)</title><rect x="96.0974%" y="53" width="0.5156%" height="15" fill="rgb(238,167,29)" fg:x="93469045" fg:w="501504"/><text x="96.3474%" y="63.50"></text></g><g><title>[libc.so.6] (501,504 samples, 0.52%)</title><rect x="96.0974%" y="37" width="0.5156%" height="15" fill="rgb(232,182,51)" fg:x="93469045" fg:w="501504"/><text x="96.3474%" y="47.50"></text></g><g><title>core::fmt::float::float_to_decimal_common_exact (1,991,806 samples, 2.05%)</title><rect x="96.6130%" y="85" width="2.0478%" height="15" fill="rgb(231,60,39)" fg:x="93970549" fg:w="1991806"/><text x="96.8630%" y="95.50">c..</text></g><g><title>core::num::flt2dec::strategy::dragon::format_exact (1,991,806 samples, 2.05%)</title><rect x="96.6130%" y="69" width="2.0478%" height="15" fill="rgb(208,69,12)" fg:x="93970549" fg:w="1991806"/><text x="96.8630%" y="79.50">c..</text></g><g><title>all (97,264,874 samples, 100%)</title><rect x="0.0000%" y="149" width="100.0000%" height="15" fill="rgb(235,93,37)" fg:x="0" fg:w="97264874"/><text x="0.2500%" y="159.50"></text></g><g><title>profile_harness (97,264,874 samples, 100.00%)</title><rect x="0.0000%" y="133" width="100.0000%" height="15" fill="rgb(213,116,39)" fg:x="0" fg:w="97264874"/><text x="0.2500%" y="143.50">profile_harness</text></g><g><title>profile_harness::main (3,294,325 samples, 3.39%)</title><rect x="96.6130%" y="117" width="3.3870%" height="15" fill="rgb(222,207,29)" fg:x="93970549" fg:w="3294325"/><text x="96.8630%" y="127.50">pro..</text></g><g><title>core::fmt::write (3,294,325 samples, 3.39%)</title><rect x="96.6130%" y="101" width="3.3870%" height="15" fill="rgb(206,96,30)" fg:x="93970549" fg:w="3294325"/><text x="96.8630%" y="111.50">cor..</text></g><g><title>core::fmt::num::imp::&lt;impl core::fmt::Display for usize&gt;::fmt (1,302,519 samples, 1.34%)</title><rect x="98.6609%" y="85" width="1.3391%" height="15" fill="rgb(218,138,4)" fg:x="95962355" fg:w="1302519"/><text x="98.9109%" y="95.50"></text></g><g><title>core::fmt::Formatter::pad_integral (1,302,519 samples, 1.34%)</title><rect x="98.6609%" y="69" width="1.3391%" height="15" fill="rgb(250,191,14)" fg:x="95962355" fg:w="1302519"/><text x="98.9109%" y="79.50"></text></g></svg></svg>
