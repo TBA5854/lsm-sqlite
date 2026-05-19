@@ -2127,18 +2127,30 @@ impl Database {
             match &fused_pred {
                 FusedPred::IntCmp { col, op, val } => {
                     if let Some(ps) = chunk.column(*col).as_i64_slice() {
-                        // HOT PATH: Int64 column (level, user_id, id, amount-as-int).
-                        let use_late = has_agg_col && {
-                            let p = n.min(256);
-                            let hits: u32 = (0..p).map(|r| eval_fused_i64(ps[r], *val, *op) as u32).sum();
-                            hits * 5 < p as u32
-                        };
-                        if use_late {
-                            late_mat_kernel!(|row: usize| eval_fused_i64(ps[row], *val, *op) != 0,
-                                             chunk, n, ops, sums, counts, mins, maxs);
-                        } else {
-                            fused_kernel!(|row: usize| eval_fused_i64(ps[row], *val, *op),
-                                           chunk, n, ops, sums, counts, mins, maxs);
+                        // HOT PATH: Int64 column. Dispatch on op before the kernel so each
+                        // monomorphized closure is a plain comparison — LLVM auto-vectorizes.
+                        let v = *val;
+                        macro_rules! run_i64_pred {
+                            ($pred_bool:expr, $pred_u8:expr) => {{
+                                let use_late = has_agg_col && {
+                                    let p = n.min(256);
+                                    let hits: u32 = (0..p).map(|r| $pred_u8(r) as u32).sum();
+                                    hits * 5 < p as u32
+                                };
+                                if use_late {
+                                    late_mat_kernel!($pred_bool, chunk, n, ops, sums, counts, mins, maxs);
+                                } else {
+                                    fused_kernel!($pred_u8, chunk, n, ops, sums, counts, mins, maxs);
+                                }
+                            }};
+                        }
+                        match op {
+                            CmpOp2::Eq  => run_i64_pred!(|r: usize| ps[r] == v, |r: usize| (ps[r] == v) as u8),
+                            CmpOp2::Neq => run_i64_pred!(|r: usize| ps[r] != v, |r: usize| (ps[r] != v) as u8),
+                            CmpOp2::Lt  => run_i64_pred!(|r: usize| ps[r] <  v, |r: usize| (ps[r] <  v) as u8),
+                            CmpOp2::Le  => run_i64_pred!(|r: usize| ps[r] <= v, |r: usize| (ps[r] <= v) as u8),
+                            CmpOp2::Gt  => run_i64_pred!(|r: usize| ps[r] >  v, |r: usize| (ps[r] >  v) as u8),
+                            CmpOp2::Ge  => run_i64_pred!(|r: usize| ps[r] >= v, |r: usize| (ps[r] >= v) as u8),
                         }
                     } else if let Some((data, bw, base, _)) = chunk.column(*col).as_packed_int() {
                         use crate::storage::columnar::encoding::bitpack::unpack_value;
