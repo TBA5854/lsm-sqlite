@@ -74,7 +74,7 @@ fn compare_value(value: &Value, filter: &Filter) -> bool {
             .parse::<f64>()
             .map(Value::Float)
             .unwrap_or_else(|_| Value::String(filter.value.clone())),
-        Value::String(_) => Value::String(filter.value.clone()),
+        Value::String(_) | Value::Json(_) | Value::Array(_) | Value::Null => Value::String(filter.value.clone()),
     };
 
     match filter.op {

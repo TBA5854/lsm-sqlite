@@ -123,7 +123,9 @@ impl<'a> Aggregator<'a> {
                 let key = match group_val {
                     Value::Int(i) => GroupKey::Int(i),
                     Value::Float(f) => GroupKey::Float(f.to_bits()),
-                    Value::String(s) => GroupKey::String(s),
+                    Value::String(s) | Value::Json(s) => GroupKey::String(s),
+                    Value::Array(a) => GroupKey::String(format!("{:?}", a)),
+                    Value::Null => GroupKey::String("__null__".to_string()),
                 };
 
                 let entry = group_map.entry(key).or_insert((0.0, 0));

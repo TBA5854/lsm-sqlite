@@ -1,4 +1,5 @@
 use crate::errors::StorageError;
+use crate::types::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -27,11 +28,33 @@ impl HllSketch {
     pub fn add_i64(&mut self, value: i64) {
         let mut hasher = DefaultHasher::new();
         value.hash(&mut hasher);
-        let hash = hasher.finish();
+        self.add_hash(hasher.finish());
+    }
+
+    pub fn add_value(&mut self, value: &Value) {
+        let mut hasher = DefaultHasher::new();
+        match value {
+            Value::Int(n) => n.hash(&mut hasher),
+            Value::Float(f) => f.to_bits().hash(&mut hasher),
+            Value::String(s) | Value::Json(s) => s.hash(&mut hasher),
+            Value::Array(a) => a.hash(&mut hasher),
+            Value::Null => 0u8.hash(&mut hasher),
+        }
+        self.add_hash(hasher.finish());
+    }
+
+    fn add_hash(&mut self, hash: u64) {
         let idx = (hash as usize) & ((1usize << self.precision) - 1);
         let w = hash >> self.precision;
         let rank = (w.leading_zeros() + 1) as u8;
         self.registers[idx] = self.registers[idx].max(rank);
+    }
+
+    pub fn merge(&mut self, other: &HllSketch) {
+        assert_eq!(self.registers.len(), other.registers.len(), "HLL precision mismatch");
+        for (a, b) in self.registers.iter_mut().zip(other.registers.iter()) {
+            *a = (*a).max(*b);
+        }
     }
 
     pub fn estimate(&self) -> f64 {

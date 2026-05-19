@@ -106,8 +106,9 @@ impl AqpPipeline {
                         let key = match get_value(&row, group_col, config) {
                             Some(Value::Int(v)) => v.to_string(),
                             Some(Value::Float(v)) => format!("{:.4}", v),
-                            Some(Value::String(s)) => s,
-                            None => "__null__".to_string(),
+                            Some(Value::String(s)) | Some(Value::Json(s)) => s,
+                            Some(Value::Array(a)) => format!("{:?}", a),
+                            Some(Value::Null) | None => "__null__".to_string(),
                         };
                         *group_sample_counts.entry(key).or_insert(0) += 1;
                     }
@@ -144,7 +145,7 @@ impl AqpPipeline {
                             match value {
                                 Value::Int(v) => values.push(v as f64),
                                 Value::Float(v) => values.push(v),
-                                Value::String(_) => {}
+                                _ => {}
                             }
                         }
                     }
@@ -256,7 +257,7 @@ impl AqpPipeline {
                             match value {
                                 Value::Int(v) => values.push(v as f64),
                                 Value::Float(v) => values.push(v),
-                                Value::String(_) => {}
+                                _ => {}
                             }
                         }
                     }

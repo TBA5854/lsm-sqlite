@@ -101,7 +101,9 @@ impl PyConnection {
                     match val {
                         Value::Int(v) => d.set_item(&col.name, v)?,
                         Value::Float(v) => d.set_item(&col.name, v)?,
-                        Value::String(v) => d.set_item(&col.name, v)?,
+                        Value::String(v) | Value::Json(v) => d.set_item(&col.name, v)?,
+                        Value::Array(a) => d.set_item(&col.name, format!("{:?}", a))?,
+                        Value::Null => d.set_item(&col.name, py.None())?,
                     }
                 }
             }

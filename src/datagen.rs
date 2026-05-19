@@ -63,7 +63,9 @@ pub fn generate_dataset(
                 .map(|v| match v {
                     Value::Int(i) => i.to_string(),
                     Value::Float(f) => f.to_string(),
-                    Value::String(s) => s.clone(),
+                    Value::String(s) | Value::Json(s) => s.clone(),
+                    Value::Array(a) => format!("{:?}", a),
+                    Value::Null => String::new(),
                 })
                 .collect();
             writeln!(f, "{}", row_str.join(",")).unwrap();

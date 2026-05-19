@@ -1371,10 +1371,7 @@ impl Database {
                             None => return Err(()),
                         }
                     } else { None };
-                    let k0s = match chunk.column(g0).as_i64_slice() {
-                        Some(s) => s,
-                        None => return Err(()),
-                    };
+                    let k0s = match chunk.column(g0).as_i64_slice() { Some(s) => s, None => return Err(()) };
                     if n_group_cols == 1 {
                         if let Some(ref m) = mask {
                             for (i, &k) in k0s.iter().enumerate() {
@@ -1616,10 +1613,8 @@ impl Database {
                             None => return None,
                         }
                     } else { None };
-                    let k0_cow = chunk.column(g0).as_i64_cow()?;
-                    let key0_slice: &[i64] = &k0_cow;
-                    let k1_cow_opt = if n_group_cols == 2 { Some(chunk.column(g1).as_i64_cow()?) } else { None };
-                    let key1_slice: Option<&[i64]> = k1_cow_opt.as_deref();
+                    let key0_slice = chunk.column(g0).as_i64_slice()?;
+                    let key1_slice: Option<&[i64]> = if n_group_cols == 2 { Some(chunk.column(g1).as_i64_slice()?) } else { None };
 
                     for (ai, op) in ops.iter().enumerate() {
                         let agg_off = ai * 2;
@@ -1671,8 +1666,7 @@ impl Database {
                                 }
                             }
                             AggOp::SumI64(col) | AggOp::AvgI64(col) => {
-                                let vals_cow = chunk.column(col).as_i64_cow()?;
-                                let vals: &[i64] = &vals_cow;
+                                let vals = chunk.column(col).as_i64_slice()?;
                                 let is_avg = matches!(*op, AggOp::AvgI64(_));
                                 if n_group_cols == 1 {
                                     for row in 0..n {
@@ -1700,9 +1694,8 @@ impl Database {
                             AggOp::MinF64(col) | AggOp::MinI64(col) => {
                                 let is_f64 = matches!(*op, AggOp::MinF64(_));
                                 let f64_sl = if is_f64 { chunk.column(col).as_f64_slice() } else { None };
-                                let i64_cow_min = if !is_f64 { chunk.column(col).as_i64_cow() } else { None };
-                                if is_f64 && f64_sl.is_none() || !is_f64 && i64_cow_min.is_none() { return None; }
-                                let i64_sl_min: Option<&[i64]> = i64_cow_min.as_deref();
+                                let i64_sl_min = if !is_f64 { chunk.column(col).as_i64_slice() } else { None };
+                                if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl_min.is_none() { return None; }
                                 if n_group_cols == 1 {
                                     for row in 0..n {
                                         if mask.as_ref().map_or(true, |m| m[row] != 0) {
@@ -1729,9 +1722,8 @@ impl Database {
                             AggOp::MaxF64(col) | AggOp::MaxI64(col) => {
                                 let is_f64 = matches!(*op, AggOp::MaxF64(_));
                                 let f64_sl = if is_f64 { chunk.column(col).as_f64_slice() } else { None };
-                                let i64_cow_max = if !is_f64 { chunk.column(col).as_i64_cow() } else { None };
-                                if is_f64 && f64_sl.is_none() || !is_f64 && i64_cow_max.is_none() { return None; }
-                                let i64_sl = i64_cow_max.as_deref();
+                                let i64_sl = if !is_f64 { chunk.column(col).as_i64_slice() } else { None };
+                                if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl.is_none() { return None; }
                                 if n_group_cols == 1 {
                                     for row in 0..n {
                                         if mask.as_ref().map_or(true, |m| m[row] != 0) {
@@ -2162,7 +2154,6 @@ impl Database {
             }
         }
 
-        let _topn_t0 = std::time::Instant::now();
         let cur_ver = *self.table_versions.get(table_name).unwrap_or(&0);
         if self.decoded_cache.get(table_name).map_or(true, |(_, _, v, _)| *v != cur_ver)
             || !needed.iter().all(|c| self.decoded_cache.get(table_name).map_or(false, |(_, _, _, d)| d.contains(c)))
@@ -2172,7 +2163,6 @@ impl Database {
         let (cached_arc, _, cached_ver, _) = self.decoded_cache.get(table_name)?;
         if *cached_ver != cur_ver { return None; }
         let chunks = cached_arc.clone();
-        let _topn_load_us = _topn_t0.elapsed().as_nanos() as f64 / 1000.0;
 
         let n_sort = sel.order_by.len();
         let sort_specs: Vec<(usize, bool)> = sel.order_by.iter()
@@ -2207,7 +2197,6 @@ impl Database {
 
         use rayon::prelude::*;
 
-        let _topn_scan_t0 = std::time::Instant::now();
         let mut heap: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(need + 1);
 
         let col0 = sort_specs[0].0;
@@ -2355,13 +2344,7 @@ impl Database {
             }
         }
 
-        let _topn_scan_us = _topn_scan_t0.elapsed().as_nanos() as f64 / 1000.0;
-
-        let _topn_sort_t0 = std::time::Instant::now();
         let sorted: Vec<_> = heap.into_sorted_vec();
-        let _topn_sort_us = _topn_sort_t0.elapsed().as_nanos() as f64 / 1000.0;
-
-        let _topn_proj_t0 = std::time::Instant::now();
         let rows: Vec<Vec<Value>> = sorted.iter()
             .skip(offset)
             .take(limit)
@@ -2370,16 +2353,6 @@ impl Database {
                 proj_cols.iter().map(|&c| chunk.column(c).get_value(e.ri as usize)).collect()
             })
             .collect();
-        let _topn_proj_us = _topn_proj_t0.elapsed().as_nanos() as f64 / 1000.0;
-
-        if std::env::var("TOPN_PROFILE").is_ok() {
-            eprintln!(
-                "[TopN] n_sort={} need={} | load={:.0}µs  scan={:.0}µs  sort={:.0}µs  proj={:.0}µs  total={:.0}µs",
-                n_sort, need,
-                _topn_load_us, _topn_scan_us, _topn_sort_us, _topn_proj_us,
-                _topn_load_us + _topn_scan_us + _topn_sort_us + _topn_proj_us,
-            );
-        }
 
         let mut columns = Vec::new();
         let mut types = Vec::new();

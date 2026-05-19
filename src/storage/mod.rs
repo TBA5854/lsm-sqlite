@@ -1,10 +1,15 @@
 pub mod bitmap;
 pub mod bloom;
+pub mod buffer;
 pub mod columnar;
 pub mod compaction;
 pub mod csv_loader;
+pub mod deletion_vector;
 pub mod flush;
+pub mod format;
 pub mod hll;
 pub mod manager;
 pub mod memtable;
+pub mod page;
 pub mod sstable;
+pub mod wal;
