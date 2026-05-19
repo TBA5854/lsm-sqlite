@@ -1947,136 +1947,223 @@ impl Database {
             if matches!(op, FAggOp::MaxF64(_) | FAggOp::MaxI64(_)) { f64::MIN } else { 0.0 }
         }).collect();
 
+        // Fused kernel for simple predicates: no mask Vec, single pass per agg op.
+        // For each (pred_type × agg_op) pair, we read pred col once and inline the check.
+        macro_rules! fused_agg_i64pred {
+            ($pred_s:expr, $pred_val:expr, $pred_op:expr, $chunk:expr, $n:expr,
+             $ops:expr, $sums:expr, $counts:expr, $mins:expr, $maxs:expr) => {{
+                let ps = $pred_s;
+                let pv = $pred_val;
+                let pop = $pred_op;
+                for (ai, agg_op) in $ops.iter().enumerate() {
+                    match *agg_op {
+                        FAggOp::Count => {
+                            let mut c = 0u64;
+                            for row in 0..$n { c += eval_fused_i64(ps[row], pv, pop) as u64; }
+                            $counts[ai] = c;
+                        }
+                        FAggOp::SumF64(col) | FAggOp::AvgF64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_f64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut s = 0.0f64; let mut c = 0u64;
+                            for row in 0..$n {
+                                let m = eval_fused_i64(ps[row], pv, pop);
+                                s += agg_s[row] * m as f64;
+                                c += m as u64;
+                            }
+                            $sums[ai] = s; $counts[ai] = c;
+                        }
+                        FAggOp::SumI64(col) | FAggOp::AvgI64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_i64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut s = 0.0f64; let mut c = 0u64;
+                            for row in 0..$n {
+                                let m = eval_fused_i64(ps[row], pv, pop);
+                                s += agg_s[row] as f64 * m as f64;
+                                c += m as u64;
+                            }
+                            $sums[ai] = s; $counts[ai] = c;
+                        }
+                        FAggOp::MinF64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_f64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut local_min = f64::MAX;
+                            for row in 0..$n {
+                                if eval_fused_i64(ps[row], pv, pop) != 0 && agg_s[row] < local_min { local_min = agg_s[row]; }
+                            }
+                            $mins[ai] = local_min;
+                        }
+                        FAggOp::MinI64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_i64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut local_min = f64::MAX;
+                            for row in 0..$n {
+                                if eval_fused_i64(ps[row], pv, pop) != 0 { let v = agg_s[row] as f64; if v < local_min { local_min = v; } }
+                            }
+                            $mins[ai] = local_min;
+                        }
+                        FAggOp::MaxF64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_f64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut local_max = f64::MIN;
+                            for row in 0..$n {
+                                if eval_fused_i64(ps[row], pv, pop) != 0 && agg_s[row] > local_max { local_max = agg_s[row]; }
+                            }
+                            $maxs[ai] = local_max;
+                        }
+                        FAggOp::MaxI64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_i64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut local_max = f64::MIN;
+                            for row in 0..$n {
+                                if eval_fused_i64(ps[row], pv, pop) != 0 { let v = agg_s[row] as f64; if v > local_max { local_max = v; } }
+                            }
+                            $maxs[ai] = local_max;
+                        }
+                    }
+                }
+            }};
+        }
+
+        macro_rules! fused_agg_f64pred {
+            ($pred_s:expr, $pred_val:expr, $pred_op:expr, $chunk:expr, $n:expr,
+             $ops:expr, $sums:expr, $counts:expr, $mins:expr, $maxs:expr) => {{
+                let ps = $pred_s;
+                let pv = $pred_val;
+                let pop = $pred_op;
+                for (ai, agg_op) in $ops.iter().enumerate() {
+                    match *agg_op {
+                        FAggOp::Count => {
+                            let mut c = 0u64;
+                            for row in 0..$n { c += eval_fused_f64(ps[row], pv, pop) as u64; }
+                            $counts[ai] = c;
+                        }
+                        FAggOp::SumF64(col) | FAggOp::AvgF64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_f64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut s = 0.0f64; let mut c = 0u64;
+                            for row in 0..$n {
+                                let m = eval_fused_f64(ps[row], pv, pop);
+                                s += agg_s[row] * m as f64;
+                                c += m as u64;
+                            }
+                            $sums[ai] = s; $counts[ai] = c;
+                        }
+                        FAggOp::SumI64(col) | FAggOp::AvgI64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_i64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut s = 0.0f64; let mut c = 0u64;
+                            for row in 0..$n {
+                                let m = eval_fused_f64(ps[row], pv, pop);
+                                s += agg_s[row] as f64 * m as f64;
+                                c += m as u64;
+                            }
+                            $sums[ai] = s; $counts[ai] = c;
+                        }
+                        FAggOp::MinF64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_f64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut local_min = f64::MAX;
+                            for row in 0..$n {
+                                if eval_fused_f64(ps[row], pv, pop) != 0 && agg_s[row] < local_min { local_min = agg_s[row]; }
+                            }
+                            $mins[ai] = local_min;
+                        }
+                        FAggOp::MinI64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_i64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut local_min = f64::MAX;
+                            for row in 0..$n {
+                                if eval_fused_f64(ps[row], pv, pop) != 0 { let v = agg_s[row] as f64; if v < local_min { local_min = v; } }
+                            }
+                            $mins[ai] = local_min;
+                        }
+                        FAggOp::MaxF64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_f64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut local_max = f64::MIN;
+                            for row in 0..$n {
+                                if eval_fused_f64(ps[row], pv, pop) != 0 && agg_s[row] > local_max { local_max = agg_s[row]; }
+                            }
+                            $maxs[ai] = local_max;
+                        }
+                        FAggOp::MaxI64(col) => {
+                            let Some(agg_s) = $chunk.column(col).as_i64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
+                            let mut local_max = f64::MIN;
+                            for row in 0..$n {
+                                if eval_fused_f64(ps[row], pv, pop) != 0 { let v = agg_s[row] as f64; if v > local_max { local_max = v; } }
+                            }
+                            $maxs[ai] = local_max;
+                        }
+                    }
+                }
+            }};
+        }
+
         use rayon::prelude::*;
         let results: Vec<ChunkAccum> = chunks.par_iter().map(|chunk| {
             let n = chunk.len();
-
-            // Build mask: fused single-pass for simple predicates, two-pass for compound.
-            let mask: Vec<u8> = match &fused_pred {
-                FusedPred::IntCmp { col, op, val } => {
-                    match chunk.column(*col).as_i64_cow() {
-                        Some(cow) => {
-                            let s: &[i64] = &cow;
-                            let mut m = vec![0u8; n];
-                            let op = *op; let val = *val;
-                            let chunks4 = n / 4 * 4;
-                            let mut i = 0;
-                            while i < chunks4 {
-                                m[i]   = eval_fused_i64(s[i],   val, op);
-                                m[i+1] = eval_fused_i64(s[i+1], val, op);
-                                m[i+2] = eval_fused_i64(s[i+2], val, op);
-                                m[i+3] = eval_fused_i64(s[i+3], val, op);
-                                i += 4;
-                            }
-                            while i < n { m[i] = eval_fused_i64(s[i], val, op); i += 1; }
-                            m
-                        }
-                        None => return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false },
-                    }
-                }
-                FusedPred::FloatCmp { col, op, val } => {
-                    match chunk.column(*col).as_f64_slice() {
-                        Some(s) => {
-                            let mut m = vec![0u8; n];
-                            let op = *op; let val = *val;
-                            let chunks4 = n / 4 * 4;
-                            let mut i = 0;
-                            while i < chunks4 {
-                                m[i]   = eval_fused_f64(s[i],   val, op);
-                                m[i+1] = eval_fused_f64(s[i+1], val, op);
-                                m[i+2] = eval_fused_f64(s[i+2], val, op);
-                                m[i+3] = eval_fused_f64(s[i+3], val, op);
-                                i += 4;
-                            }
-                            while i < n { m[i] = eval_fused_f64(s[i], val, op); i += 1; }
-                            m
-                        }
-                        None => return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false },
-                    }
-                }
-                FusedPred::Compound => {
-                    match eval_pred_mask(pred, chunk) {
-                        Some(m) => m,
-                        None => return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false },
-                    }
-                }
-            };
-
             let mut sums = vec![0.0f64; n_agg];
             let mut counts = vec![0u64; n_agg];
             let mut mins = init_mins.clone();
             let mut maxs = init_maxs.clone();
 
-            for (ai, op) in ops.iter().enumerate() {
-                match *op {
-                    FAggOp::Count => {
-                        let mut c = 0u64;
-                        for row in 0..n { c += mask[row] as u64; }
-                        counts[ai] = c;
-                    }
-                    FAggOp::SumF64(col) | FAggOp::AvgF64(col) => {
-                        if let Some(slice) = chunk.column(col).as_f64_slice() {
-                            let mut s = 0.0f64;
-                            let mut c = 0u64;
-                            for row in 0..n {
-                                let m = mask[row] as f64;
-                                s += slice[row] * m;
-                                c += mask[row] as u64;
+            match &fused_pred {
+                FusedPred::IntCmp { col, op, val } => {
+                    let Some(ps) = chunk.column(*col).as_i64_slice() else {
+                        return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false };
+                    };
+                    fused_agg_i64pred!(ps, *val, *op, chunk, n, ops, sums, counts, mins, maxs);
+                }
+                FusedPred::FloatCmp { col, op, val } => {
+                    let Some(ps) = chunk.column(*col).as_f64_slice() else {
+                        return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false };
+                    };
+                    fused_agg_f64pred!(ps, *val, *op, chunk, n, ops, sums, counts, mins, maxs);
+                }
+                FusedPred::Compound => {
+                    let mask = match eval_pred_mask(pred, chunk) {
+                        Some(m) => m,
+                        None => return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false },
+                    };
+                    for (ai, op) in ops.iter().enumerate() {
+                        match *op {
+                            FAggOp::Count => {
+                                let mut c = 0u64;
+                                for row in 0..n { c += mask[row] as u64; }
+                                counts[ai] = c;
                             }
-                            sums[ai] = s;
-                            counts[ai] = c;
-                        }
-                    }
-                    FAggOp::SumI64(col) | FAggOp::AvgI64(col) => {
-                        if let Some(cow) = chunk.column(col).as_i64_cow() {
-                            let slice: &[i64] = &cow;
-                            let mut s = 0.0f64;
-                            let mut c = 0u64;
-                            for row in 0..n {
-                                let m = mask[row] as f64;
-                                s += slice[row] as f64 * m;
-                                c += mask[row] as u64;
+                            FAggOp::SumF64(col) | FAggOp::AvgF64(col) => {
+                                if let Some(slice) = chunk.column(col).as_f64_slice() {
+                                    let mut s = 0.0f64; let mut c = 0u64;
+                                    for row in 0..n { let m = mask[row] as f64; s += slice[row] * m; c += mask[row] as u64; }
+                                    sums[ai] = s; counts[ai] = c;
+                                }
                             }
-                            sums[ai] = s;
-                            counts[ai] = c;
-                        }
-                    }
-                    FAggOp::MinF64(col) => {
-                        if let Some(slice) = chunk.column(col).as_f64_slice() {
-                            let mut local_min = f64::MAX;
-                            for row in 0..n {
-                                if mask[row] != 0 && slice[row] < local_min { local_min = slice[row]; }
+                            FAggOp::SumI64(col) | FAggOp::AvgI64(col) => {
+                                if let Some(slice) = chunk.column(col).as_i64_slice() {
+                                    let mut s = 0.0f64; let mut c = 0u64;
+                                    for row in 0..n { let m = mask[row] as f64; s += slice[row] as f64 * m; c += mask[row] as u64; }
+                                    sums[ai] = s; counts[ai] = c;
+                                }
                             }
-                            mins[ai] = local_min;
-                        }
-                    }
-                    FAggOp::MinI64(col) => {
-                        if let Some(cow) = chunk.column(col).as_i64_cow() {
-                            let slice: &[i64] = &cow;
-                            let mut local_min = f64::MAX;
-                            for row in 0..n {
-                                if mask[row] != 0 { let v = slice[row] as f64; if v < local_min { local_min = v; } }
+                            FAggOp::MinF64(col) => {
+                                if let Some(slice) = chunk.column(col).as_f64_slice() {
+                                    let mut local_min = f64::MAX;
+                                    for row in 0..n { if mask[row] != 0 && slice[row] < local_min { local_min = slice[row]; } }
+                                    mins[ai] = local_min;
+                                }
                             }
-                            mins[ai] = local_min;
-                        }
-                    }
-                    FAggOp::MaxF64(col) => {
-                        if let Some(slice) = chunk.column(col).as_f64_slice() {
-                            let mut local_max = f64::MIN;
-                            for row in 0..n {
-                                if mask[row] != 0 && slice[row] > local_max { local_max = slice[row]; }
+                            FAggOp::MinI64(col) => {
+                                if let Some(slice) = chunk.column(col).as_i64_slice() {
+                                    let mut local_min = f64::MAX;
+                                    for row in 0..n { if mask[row] != 0 { let v = slice[row] as f64; if v < local_min { local_min = v; } } }
+                                    mins[ai] = local_min;
+                                }
                             }
-                            maxs[ai] = local_max;
-                        }
-                    }
-                    FAggOp::MaxI64(col) => {
-                        if let Some(cow) = chunk.column(col).as_i64_cow() {
-                            let slice: &[i64] = &cow;
-                            let mut local_max = f64::MIN;
-                            for row in 0..n {
-                                if mask[row] != 0 { let v = slice[row] as f64; if v > local_max { local_max = v; } }
+                            FAggOp::MaxF64(col) => {
+                                if let Some(slice) = chunk.column(col).as_f64_slice() {
+                                    let mut local_max = f64::MIN;
+                                    for row in 0..n { if mask[row] != 0 && slice[row] > local_max { local_max = slice[row]; } }
+                                    maxs[ai] = local_max;
+                                }
                             }
-                            maxs[ai] = local_max;
+                            FAggOp::MaxI64(col) => {
+                                if let Some(slice) = chunk.column(col).as_i64_slice() {
+                                    let mut local_max = f64::MIN;
+                                    for row in 0..n { if mask[row] != 0 { let v = slice[row] as f64; if v > local_max { local_max = v; } } }
+                                    maxs[ai] = local_max;
+                                }
+                            }
                         }
                     }
                 }
