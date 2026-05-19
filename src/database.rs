@@ -2205,22 +2205,31 @@ impl Database {
                     let Some(ps) = chunk.column(*col).as_f64_slice() else {
                         return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false };
                     };
-                    let use_late = has_agg_col && {
-                        let p = n.min(256);
-                        let hits: u32 = (0..p).map(|r| eval_fused_f64(ps[r], *val, *op) as u32).sum();
-                        hits * 5 < p as u32
-                    };
-                    if use_late {
-                        late_mat_kernel!(|row: usize| eval_fused_f64(ps[row], *val, *op) != 0,
-                                         chunk, n, ops, sums, counts, mins, maxs);
-                    } else {
-                        fused_kernel!(|row: usize| eval_fused_f64(ps[row], *val, *op),
-                                       chunk, n, ops, sums, counts, mins, maxs);
+                    let v = *val;
+                    macro_rules! run_f64_pred {
+                        ($pred_bool:expr, $pred_u8:expr) => {{
+                            let use_late = has_agg_col && {
+                                let p = n.min(256);
+                                let hits: u32 = (0..p).map(|r| $pred_u8(r) as u32).sum();
+                                hits * 5 < p as u32
+                            };
+                            if use_late {
+                                late_mat_kernel!($pred_bool, chunk, n, ops, sums, counts, mins, maxs);
+                            } else {
+                                fused_kernel!($pred_u8, chunk, n, ops, sums, counts, mins, maxs);
+                            }
+                        }};
+                    }
+                    match op {
+                        CmpOp2::Eq  => run_f64_pred!(|r: usize| ps[r] == v, |r: usize| (ps[r] == v) as u8),
+                        CmpOp2::Neq => run_f64_pred!(|r: usize| ps[r] != v, |r: usize| (ps[r] != v) as u8),
+                        CmpOp2::Lt  => run_f64_pred!(|r: usize| ps[r] <  v, |r: usize| (ps[r] <  v) as u8),
+                        CmpOp2::Le  => run_f64_pred!(|r: usize| ps[r] <= v, |r: usize| (ps[r] <= v) as u8),
+                        CmpOp2::Gt  => run_f64_pred!(|r: usize| ps[r] >  v, |r: usize| (ps[r] >  v) as u8),
+                        CmpOp2::Ge  => run_f64_pred!(|r: usize| ps[r] >= v, |r: usize| (ps[r] >= v) as u8),
                     }
                 }
                 FusedPred::AndIntInt { col_a, op_a, val_a, col_b, op_b, val_b } => {
-                    // Decode both pred columns upfront so the combined loop is LLVM-vectorizable.
-                    // PackedInt columns are decoded to Cow::Owned; Int64 columns are Cow::Borrowed (zero-copy).
                     let cow_a = match chunk.column(*col_a).as_i64_cow() {
                         Some(c) => c,
                         None => return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false },
@@ -2231,21 +2240,53 @@ impl Database {
                     };
                     let ps_a: &[i64] = &cow_a;
                     let ps_b: &[i64] = &cow_b;
-                    let eval_a = |row: usize| eval_fused_i64(ps_a[row], *val_a, *op_a);
-                    let eval_b = |row: usize| eval_fused_i64(ps_b[row], *val_b, *op_b);
-                    let use_late = has_agg_col && {
-                        let p = n.min(256);
-                        let hits: u32 = (0..p).map(|r| (eval_a(r) & eval_b(r)) as u32).sum();
-                        hits * 5 < p as u32
-                    };
-                    if use_late {
-                        late_mat_kernel!(
-                            |row: usize| (eval_a(row) & eval_b(row)) != 0,
-                            chunk, n, ops, sums, counts, mins, maxs);
-                    } else {
-                        fused_kernel!(
-                            |row: usize| eval_a(row) & eval_b(row),
-                            chunk, n, ops, sums, counts, mins, maxs);
+                    let va = *val_a; let vb = *val_b;
+                    // Dispatch both ops before the kernel so LLVM sees plain comparisons.
+                    macro_rules! run_and {
+                        ($pa:expr, $pb:expr) => {{
+                            let use_late = has_agg_col && {
+                                let p = n.min(256);
+                                let hits: u32 = (0..p).map(|r| ($pa(r) & $pb(r)) as u32).sum();
+                                hits * 5 < p as u32
+                            };
+                            if use_late {
+                                late_mat_kernel!(|row: usize| ($pa(row) & $pb(row)) != 0,
+                                    chunk, n, ops, sums, counts, mins, maxs);
+                            } else {
+                                fused_kernel!(|row: usize| $pa(row) & $pb(row),
+                                    chunk, n, ops, sums, counts, mins, maxs);
+                            }
+                        }};
+                    }
+                    match (op_a, op_b) {
+                        (CmpOp2::Eq,  CmpOp2::Eq)  => run_and!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]==vb) as u8),
+                        (CmpOp2::Eq,  CmpOp2::Neq) => run_and!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]!=vb) as u8),
+                        (CmpOp2::Eq,  CmpOp2::Lt)  => run_and!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]< vb) as u8),
+                        (CmpOp2::Eq,  CmpOp2::Le)  => run_and!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]<=vb) as u8),
+                        (CmpOp2::Eq,  CmpOp2::Gt)  => run_and!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]> vb) as u8),
+                        (CmpOp2::Eq,  CmpOp2::Ge)  => run_and!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]>=vb) as u8),
+                        (CmpOp2::Lt,  CmpOp2::Gt)  => run_and!(|r| (ps_a[r]< va) as u8, |r| (ps_b[r]> vb) as u8),
+                        (CmpOp2::Gt,  CmpOp2::Lt)  => run_and!(|r| (ps_a[r]> va) as u8, |r| (ps_b[r]< vb) as u8),
+                        (CmpOp2::Lt,  CmpOp2::Lt)  => run_and!(|r| (ps_a[r]< va) as u8, |r| (ps_b[r]< vb) as u8),
+                        (CmpOp2::Gt,  CmpOp2::Gt)  => run_and!(|r| (ps_a[r]> va) as u8, |r| (ps_b[r]> vb) as u8),
+                        (CmpOp2::Le,  CmpOp2::Ge)  => run_and!(|r| (ps_a[r]<=va) as u8, |r| (ps_b[r]>=vb) as u8),
+                        (CmpOp2::Ge,  CmpOp2::Le)  => run_and!(|r| (ps_a[r]>=va) as u8, |r| (ps_b[r]<=vb) as u8),
+                        _ => {
+                            let eval_a = |row: usize| eval_fused_i64(ps_a[row], va, *op_a);
+                            let eval_b = |row: usize| eval_fused_i64(ps_b[row], vb, *op_b);
+                            let use_late = has_agg_col && {
+                                let p = n.min(256);
+                                let hits: u32 = (0..p).map(|r| (eval_a(r) & eval_b(r)) as u32).sum();
+                                hits * 5 < p as u32
+                            };
+                            if use_late {
+                                late_mat_kernel!(|row: usize| (eval_a(row) & eval_b(row)) != 0,
+                                    chunk, n, ops, sums, counts, mins, maxs);
+                            } else {
+                                fused_kernel!(|row: usize| eval_a(row) & eval_b(row),
+                                    chunk, n, ops, sums, counts, mins, maxs);
+                            }
+                        }
                     }
                 }
                 FusedPred::Compound => {
