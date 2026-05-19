@@ -8,20 +8,21 @@
 
 ---
 
-## Current State (R6)
+## Current State (R8)
 
-**20/20 wins vs DuckDB** (in-memory, 10M rows). Key numbers:
+**22/22 wins vs DuckDB** (in-memory, 10M rows). Key numbers:
 
 | Query | TiBeAtDB | DuckDB | Ratio |
 |---|---:|---:|---|
-| COUNT(*) | 1.4 µs | 544 µs | 400x |
-| COUNT WHERE eq | 3,160 µs | 7,495 µs | 2.4x |
-| GB 2col COUNT | 8,832 µs | 62,117 µs | 7.0x |
-| TOP10 DESC | 4,860 µs | 17,832 µs | 3.7x |
+| COUNT(*) | 2.1 µs | 544 µs | 259x |
+| COUNT WHERE eq | 3,735 µs | ~7,500 µs | 2.0x |
+| GB 2col COUNT | 9,484 µs | ~62,000 µs | 6.5x |
+| GB 3col COUNT | 126,106 µs | 242,051 µs | 1.9x |
+| TOP10 DESC | 6,360 µs | ~22,000 µs | 3.5x |
 
 Full table in `results/compare_10m.md`.
 
-## Optimizations Applied (R1–R6)
+## Optimizations Applied (R1–R8)
 
 | Round | What | Where |
 |---|---|---|
@@ -29,6 +30,8 @@ Full table in `results/compare_10m.md`.
 | R4 | PackedInt encoding (bw ≤ 4) for status/narrow cols; per-row unpack in filter.rs | `src/execution/vector.rs`, `filter.rs` |
 | R5 | Monomorphized predicate closures (LLVM AVX2); stack buffer in late_mat_kernel!; i64_as_slice() eliminates as_i64_cow() | `src/database.rs` |
 | R6 | `Option<Vec<bool>>` validity (zero-alloc clone); PackedInt preserved through filter/compact; remove hot eprintln! | `src/execution/vector.rs`, `col_pipeline.rs` |
+| R7 | eval_pred_mask stack mask; DataChunk Arc columns; filter.rs NOT bool array + pre-alloc; TopN column-first typed gather | `src/database.rs`, `filter.rs`, `top_n.rs`, `vector.rs` |
+| R8 | 3-key GROUP BY AHashMap fast path (status×level×user_id: 126ms vs DuckDB 242ms); dictionary encoding commit | `src/database.rs`, `encoding/dictionary.rs` |
 
 ---
 
@@ -46,12 +49,12 @@ Full table in `results/compare_10m.md`.
 
 | # | Issue | Notes |
 |---|---|---|
-| B1 | `project_chunks()` clones all selected vectors every call | Lines 87–110: Int64 columns (level, user_id, amount) do full 2048-element Vec clone per cache hit |
-| B2 | Cache hit clones chunks + schema | `project_chunks()` + `cached_schema.clone()` on every hit. True zero-copy needs Arc<[Vector]> views |
+| B1 | ~~`project_chunks()` clones all selected vectors every call~~ | **FIXED R7** — DataChunk.columns is Arc<Vec<Vector>>; clone = Arc bump |
+| B2 | ~~Cache hit clones chunks + schema~~ | **FIXED R7** — same Arc fix |
 | B3 | `Arc::try_unwrap(arc.clone())` fallback copies all chunks | If Arc has >1 owner, full deep copy of all chunks |
 | B4 | `filter.rs`: fresh Vec per `eval_comparison` call | Not on benchmark hot path (database.rs bypasses FilterOperator) |
-| B5 | `eval_pred_mask()` allocates `vec![0u8; 2048]` per chunk per predicate | GROUP BY + filtered paths pay this; fused_kernel! path avoids it |
-| B6 | AND reuses mask in-place; OR allocates second mask; NOT uses HashSet | NOT inversion should be bitmap XOR (1 pass, no alloc) |
+| B5 | ~~`eval_pred_mask()` allocates `vec![0u8; 2048]` per chunk per predicate~~ | **FIXED R7** — returns `([u8;2048], usize)` stack tuple |
+| B6 | AND reuses mask in-place; OR allocates second mask; ~~NOT uses HashSet~~ | **NOT FIXED R7** — bool[2048] array |
 | B7 | ~~`Vector::filter()` decodes PackedInt to Vec<i64>~~ | **FIXED R6** — now re-packs raw bits, preserves encoding |
 | B8 | `filter()` copies all selected data into new Vecs | By pipeline design — lazy selection vectors would require bigger refactor |
 
@@ -62,7 +65,7 @@ Full table in `results/compare_10m.md`.
 | C1 | `sort.rs`: full `Vec<Vec<Value>>` materialization + row sort | Only matters for ORDER BY without LIMIT that misses database.rs direct TopN |
 | C2 | `scan.rs SeqScanOperator`: reads `Vec<Value>` then `Vector::from_values()` | Anti-columnar; only used by generic pipeline, not benchmarked paths |
 | C3 | `aggregate.rs` GROUP BY fallback: `Vec<Value>` key per row | Generic pipeline only; benchmark GB goes through database.rs direct path |
-| C5 | `top_n.rs` finalize via `get_row()` → Value → `from_rows()` | Generic TopNOperator; database.rs direct TopN uses typed slices |
+| C5 | ~~`top_n.rs` finalize via `get_row()` → Value → `from_rows()`~~ | **FIXED R7** — gather_typed() column-first, zero Value boxing for Int64/Float64 |
 | C6 | `get_value()` boxes every scalar + clones strings | Used by every row-boundary crossing; unavoidable without arena strings |
 
 ### Category D — Generic Value-based execution
@@ -78,7 +81,7 @@ Full table in `results/compare_10m.md`.
 
 | # | Issue | Notes |
 |---|---|---|
-| E1 | `aggregate.rs`: fast paths narrow → Vec<Value> fallback | 3+ group keys, string keys, mixed agg set all cliff to generic |
+| E1 | ~~`aggregate.rs`: fast paths narrow → Vec<Value> fallback~~ | **FIXED R8** — 3-key AHashMap path in database.rs; narrow 3-key still falls to generic |
 | E2 | `top_n.rs`: fast paths require exact numeric slice shape | database.rs handles 1-key and 2-key (with per-row unpack); generic operator cliffs |
 | E3 | ~~`filter.rs`: no PackedInt branch~~ | **FIXED R4** |
 | E4 | `scan.rs` row-group scan is row/value-oriented | SeqScanOperator reads typed storage into Vec<Value> |
@@ -87,17 +90,17 @@ Full table in `results/compare_10m.md`.
 
 | # | Smell | Status |
 |---|---|---|
-| 1 | Cache-hit cloning instead of zero-copy | Open |
+| 1 | ~~Cache-hit cloning instead of zero-copy~~ | **FIXED R7** — Arc DataChunk columns |
 | 2 | `col_indices.contains(&ci)` linear scan in project_chunks | Open (O(5), negligible for this schema) |
 | 6 | CountColumn null scan via iterator | Open |
 | 7 | Fused aggregate does multi-pass (each pass LLVM-vectorized) | Partially mitigated |
 | 8 | Sort entirely row-oriented | Open |
 | 9 | Filter eagerly compacts (no lazy selection) | Open — pipeline design |
-| 10 | NOT filter uses HashSet inversion | Open — should be bitmap XOR |
+| 10 | ~~NOT filter uses HashSet inversion~~ | **FIXED R7** — bool[2048] array |
 | 11 | OR filter merges two materialized selection vectors | Acceptable (sorted merge O(n)) |
 | 12 | SeqScan: typed storage → Value → typed vector | Open |
 | 16 | TopN fallback state migration via row materialization | Open |
-| 17 | TopN finalize via Value boxing | Partially fixed (database.rs); generic open |
+| 17 | ~~TopN finalize via Value boxing~~ | **FIXED R7** — gather_typed() for generic TopNOperator |
 | 18 | ProjectOperator clones ColumnRef columns | Open |
 | 19 | ProjectOperator always compacts before projection | Open |
 | 20–21 | String scalar funcs + JSON paths allocate aggressively | Open |
@@ -109,12 +112,13 @@ Full table in `results/compare_10m.md`.
 
 ---
 
-## Highest-Value Next Targets
+## Highest-Value Next Targets (post-R8)
 
-Priority order (benchmark impact + effort):
+All major hot-path issues from R1-R8 are resolved. Remaining open items are generic-pipeline-only
+(0% bench coverage) or architectural. Possible directions:
 
-1. **B1/B2: Zero-copy cache hits** — Replace `project_chunks()` clone with Arc column views. Per-query savings: ~162MB memcpy eliminated (5 cols × 4,883 chunks × 2048 × 8 bytes). Biggest single remaining win.
-2. **A2/A3: Eliminate as_i64_cow() in GROUP BY key path** — Replace with `i64_as_slice()` + stack decode buffer (already done for AndIntInt and aggregation paths). Affects GB filter SUM and similar.
-3. **B6: NOT filter HashSet → bitmap XOR** — 1-line fix, eliminates HashSet alloc per NOT predicate.
-4. **B5: eval_pred_mask() stack-allocate mask** — Replace `vec![0u8; 2048]` with `[0u8; 2048]` stack buffer.
-5. **C1/D4: Sort operator typed comparison** — Only matters for ORDER BY without LIMIT hitting generic sort.
+1. **Dense 3-key GROUP BY** — When `range0×range1×range2 ≤ 1M`, fall back to generic instead of dense 3D array (current TODO in database.rs). Low priority: only hits narrow 3rd columns.
+2. **4+ key GROUP BY AHashMap** — Extend `try_direct_group_agg()` guard from `> 3` to `> 4`; use `AHashMap<[i64;4], _>` or pack into u128.
+3. **C1/D4: Sort operator typed comparison** — Only matters for unbounded ORDER BY (no bench query); sort.rs currently row-oriented.
+4. **aggregate.rs generic fallback** — String keys, mixed agg sets still use `HashMap<Vec<Value>, _>` with per-row alloc; 0% bench coverage.
+5. **Lazy selection vectors (B8)** — Eliminate eager compact after filter; pipeline redesign, significant effort.

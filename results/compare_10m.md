@@ -8,28 +8,30 @@
 
 | Query | TiBeAtDB | SQLite | DuckDB | Polars | Best |
 |---|---:|---:|---:|---:|---|
-| COUNT(*) | **2.07** | 3,515 | 3,294 | 19.13 | TiBeAtDB |
-| SUM(amount) | **14.98** | 292,471 | 9,908 | 3,398 | TiBeAtDB |
-| AVG(level) | **6.12** | 231,834 | 13,306 | 4,998 | TiBeAtDB |
-| MIN+MAX | **33.03** | 434,096 | 67,564 | 7,308 | TiBeAtDB |
-| 5 aggs | **57.62** | 737,704 | 79,924 | 12,420 | TiBeAtDB |
-| COUNT WHERE eq | **3,735** | 211,944 | 13,470 | 15,242 | TiBeAtDB |
-| SUM WHERE gt | **7,998** | 284,041 | 17,875 | 17,400 | TiBeAtDB |
-| COUNT WHERE AND | **7,495** | 234,066 | 22,234 | 24,106 | TiBeAtDB |
-| AVG WHERE lt | **5,775** | 213,226 | 15,874 | 7,256 | TiBeAtDB |
-| SUM WHERE neq | **7,601** | 325,905 | 26,006 | 21,213 | TiBeAtDB |
-| GB status COUNT | **5,489** | 1,559,429 | 34,512 | 14,527 | TiBeAtDB |
-| GB status SUM | **10,619** | 2,058,988 | 40,418 | 19,565 | TiBeAtDB |
-| GB 2col COUNT | **9,667** | 3,608,669 | 51,263 | 349,663 | TiBeAtDB |
-| GB 2col AVG | **22,773** | 4,026,938 | 62,032 | 443,419 | TiBeAtDB |
-| GB filter SUM | **10,570** | 1,153,640 | 14,405 | 44,208 | TiBeAtDB |
-| TOP10 DESC | **6,360** | 364,779 | 15,899 | 170,499 | TiBeAtDB |
-| TOP100 DESC | **6,475** | 357,740 | 14,261 | 180,236 | TiBeAtDB |
-| TOP10 ASC | **6,274** | 342,024 | 15,072 | 140,134 | TiBeAtDB |
-| TOP10 2key | **11,997** | 372,135 | 13,912 | 225,251 | TiBeAtDB |
-| TOP5 OFFSET | **6,352** | 351,802 | 15,320 | 266,756 | TiBeAtDB |
+| COUNT(*) | **2.07** | 5,824 | 594 | 27.91 | TiBeAtDB |
+| SUM(amount) | **14.98** | 345,950 | 3,603 | 5,976 | TiBeAtDB |
+| AVG(level) | **6.12** | 273,388 | 3,755 | 12,501 | TiBeAtDB |
+| MIN+MAX | **33.03** | 912,948 | 14,001 | 10,944 | TiBeAtDB |
+| 5 aggs | **57.62** | 1,921,614 | 20,562 | 13,471 | TiBeAtDB |
+| COUNT WHERE eq | **3,735** | 642,371 | 6,745 | 19,595 | TiBeAtDB |
+| SUM WHERE gt | **7,998** | 968,220 | 10,319 | 21,077 | TiBeAtDB |
+| COUNT WHERE AND | **7,495** | 294,896 | 11,773 | 25,972 | TiBeAtDB |
+| AVG WHERE lt | **5,775** | 266,583 | 8,806 | 8,223 | TiBeAtDB |
+| SUM WHERE neq | **7,601** | 376,055 | 13,311 | 25,044 | TiBeAtDB |
+| GB status COUNT | **5,515** | 1,480,710 | 11,663 | 11,590 | TiBeAtDB |
+| GB status SUM | **9,884** | 1,912,382 | 15,189 | 15,008 | TiBeAtDB |
+| GB 2col COUNT | **9,484** | 3,402,461 | 68,766 | 424,172 | TiBeAtDB |
+| GB 2col AVG | **24,319** | 3,738,944 | 77,144 | 500,162 | TiBeAtDB |
+| GB filter SUM | **10,674** | 1,077,592 | 16,793 | 48,983 | TiBeAtDB |
+| GB 3col COUNT | **126,106** | 4,416,657 | 238,674 | 662,550 | TiBeAtDB |
+| GB 3col SUM | **132,593** | 4,710,543 | 289,269 | 743,123 | TiBeAtDB |
+| TOP10 DESC | **6,360** | 349,441 | 17,328 | 182,179 | TiBeAtDB |
+| TOP100 DESC | **6,475** | 335,476 | 16,053 | 185,216 | TiBeAtDB |
+| TOP10 ASC | **6,274** | 333,742 | 18,073 | 159,260 | TiBeAtDB |
+| TOP10 2key | **11,997** | 343,320 | 18,296 | 298,539 | TiBeAtDB |
+| TOP5 OFFSET | **6,352** | 351,934 | 18,334 | 328,072 | TiBeAtDB |
 
-**Wins**: TiBeAtDB: 20, SQLite: 0, DuckDB: 0, Polars: 0
+**Wins**: TiBeAtDB: 22, SQLite: 0, DuckDB: 0, Polars: 0
 
 ## Analysis
 

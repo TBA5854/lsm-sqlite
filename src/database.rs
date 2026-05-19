@@ -1255,7 +1255,7 @@ impl Database {
         use crate::query::sql_planner::QueryResult;
 
         if sel.group_by_indices.is_empty() { return None; }
-        if sel.group_by_indices.len() > 2 { return None; }
+        if sel.group_by_indices.len() > 3 { return None; }
         if sel.limit.is_some() || sel.offset.is_some() || sel.sample.is_some() {
             return None;
         }
@@ -1284,7 +1284,8 @@ impl Database {
 
         let n_group_cols = sel.group_by_indices.len();
         let g0 = sel.group_by_indices[0];
-        let g1 = if n_group_cols == 2 { sel.group_by_indices[1] } else { 0 };
+        let g1 = if n_group_cols >= 2 { sel.group_by_indices[1] } else { 0 };
+        let g2 = if n_group_cols == 3 { sel.group_by_indices[2] } else { 0 };
 
         let zone_range = |col_idx: usize| -> Option<(i64, i64)> {
             let mut global_min = i64::MAX;
@@ -1307,7 +1308,7 @@ impl Database {
         let range0 = (max0 - min0 + 1) as usize;
         if range0 > 65536 { return None; }
 
-        let (min1, max1, range1) = if n_group_cols == 2 {
+        let (min1, max1, range1) = if n_group_cols >= 2 {
             let (lo, hi) = zone_range(g1)?;
             let r = (hi - lo + 1) as usize;
             (lo, hi, r)
@@ -1315,11 +1316,22 @@ impl Database {
             (0i64, 0i64, 1usize)
         };
 
-        let total_groups = range0 * range1;
-        if total_groups > 1_000_000 { return None; }
+        let (min2, _max2, range2) = if n_group_cols == 3 {
+            let (lo, hi) = zone_range(g2)?;
+            let r = (hi - lo + 1) as usize;
+            (lo, hi, r)
+        } else {
+            (0i64, 0i64, 1usize)
+        };
+
+        let total_groups = range0 * range1 * range2;
+        // For 3-key with large key space, use AHashMap path instead of dense array
+        let use_hashmap = n_group_cols == 3 && total_groups > 1_000_000;
+        if !use_hashmap && total_groups > 1_000_000 { return None; }
 
         let mut needed: Vec<usize> = vec![g0];
-        if n_group_cols == 2 { needed.push(g1); }
+        if n_group_cols >= 2 { needed.push(g1); }
+        if n_group_cols == 3 { needed.push(g2); }
         for (agg, _, _) in &sel.aggregates {
             match agg {
                 AggregateExpr::Sum(c) | AggregateExpr::Avg(c)
@@ -1348,24 +1360,6 @@ impl Database {
         // Slot layout per group: for each agg, store primary f64 + optional count (for Avg)
         // We use 2 f64s per agg: [value, count]. For Sum/Count, count is unused.
         let slots_per_group = n_agg * 2;
-        let mut accum = vec![0.0f64; total_groups * slots_per_group];
-        let mut group_active = vec![false; total_groups];
-        // For Min/Max, initialize to sentinel values
-        for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
-            match agg {
-                AggregateExpr::Min(_) => {
-                    for gi in 0..total_groups {
-                        accum[gi * slots_per_group + ai * 2] = f64::MAX;
-                    }
-                }
-                AggregateExpr::Max(_) => {
-                    for gi in 0..total_groups {
-                        accum[gi * slots_per_group + ai * 2] = f64::MIN;
-                    }
-                }
-                _ => {}
-            }
-        }
 
         // Describe the aggregate pattern once, outside the hot loop
         #[derive(Clone, Copy)]
@@ -1393,6 +1387,185 @@ impl Database {
             }
         }
         if ops.is_empty() { return None; }
+
+        // 3-key GROUP BY: AHashMap path for large key spaces (e.g. status × level × user_id = 30M slots)
+        if use_hashmap {
+            use ahash::AHashMap;
+            let has_filter = sel.filter.is_some();
+            let filter_pred = sel.filter.clone();
+
+            let mut group_map: AHashMap<(i64, i64, i64), usize> = AHashMap::new();
+            let mut group_keys: Vec<(i64, i64, i64)> = Vec::new();
+            let mut hm_accum: Vec<f64> = Vec::new();
+
+            for chunk in chunks.iter() {
+                let n = chunk.len();
+                let mask = if has_filter {
+                    match eval_pred_mask(filter_pred.as_ref().unwrap(), chunk) {
+                        Some(t) => Some(t),
+                        None => return None,
+                    }
+                } else { None };
+
+                let mut buf0 = [0i64; 2048];
+                let mut buf1 = [0i64; 2048];
+                let mut buf2 = [0i64; 2048];
+                let k0s = match i64_as_slice(chunk.column(g0), &mut buf0) { Some(s) => s, None => return None };
+                let k1s = match i64_as_slice(chunk.column(g1), &mut buf1) { Some(s) => s, None => return None };
+                let k2s = match i64_as_slice(chunk.column(g2), &mut buf2) { Some(s) => s, None => return None };
+
+                // Pass 1: assign group indices via AHashMap lookup
+                let mut row_gidx = [usize::MAX; 2048];
+                for row in 0..n {
+                    if mask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
+                    let key = (k0s[row], k1s[row], k2s[row]);
+                    let idx = if let Some(&i) = group_map.get(&key) {
+                        i
+                    } else {
+                        let i = group_keys.len();
+                        group_keys.push(key);
+                        let old_len = hm_accum.len();
+                        hm_accum.resize(old_len + slots_per_group, 0.0f64);
+                        for (ai, op) in ops.iter().enumerate() {
+                            match *op {
+                                AggOp::MinF64(_) | AggOp::MinI64(_) => hm_accum[old_len + ai * 2] = f64::MAX,
+                                AggOp::MaxF64(_) | AggOp::MaxI64(_) => hm_accum[old_len + ai * 2] = f64::MIN,
+                                _ => {}
+                            }
+                        }
+                        group_map.insert(key, i);
+                        i
+                    };
+                    row_gidx[row] = idx;
+                }
+
+                // Pass 2: update aggregates using precomputed row→group_idx
+                for (ai, op) in ops.iter().enumerate() {
+                    let agg_off = ai * 2;
+                    match *op {
+                        AggOp::Count => {
+                            for row in 0..n {
+                                let idx = row_gidx[row]; if idx == usize::MAX { continue; }
+                                hm_accum[idx * slots_per_group + agg_off] += 1.0;
+                            }
+                        }
+                        AggOp::SumF64(col) | AggOp::AvgF64(col) => {
+                            let vals = match chunk.column(col).as_f64_slice() { Some(s) => s, None => return None };
+                            let is_avg = matches!(*op, AggOp::AvgF64(_));
+                            for row in 0..n {
+                                let idx = row_gidx[row]; if idx == usize::MAX { continue; }
+                                let base = idx * slots_per_group + agg_off;
+                                hm_accum[base] += vals[row];
+                                if is_avg { hm_accum[base + 1] += 1.0; }
+                            }
+                        }
+                        AggOp::SumI64(col) | AggOp::AvgI64(col) => {
+                            let mut vbuf = [0i64; 2048];
+                            let vals = match i64_as_slice(chunk.column(col), &mut vbuf) { Some(s) => s, None => return None };
+                            let is_avg = matches!(*op, AggOp::AvgI64(_));
+                            for row in 0..n {
+                                let idx = row_gidx[row]; if idx == usize::MAX { continue; }
+                                let base = idx * slots_per_group + agg_off;
+                                hm_accum[base] += vals[row] as f64;
+                                if is_avg { hm_accum[base + 1] += 1.0; }
+                            }
+                        }
+                        AggOp::MinF64(col) | AggOp::MinI64(col) => {
+                            let is_f64 = matches!(*op, AggOp::MinF64(_));
+                            let f64_sl = if is_f64 { chunk.column(col).as_f64_slice() } else { None };
+                            let mut vbuf = [0i64; 2048];
+                            let i64_sl: Option<&[i64]> = if !is_f64 { i64_as_slice(chunk.column(col), &mut vbuf) } else { None };
+                            for row in 0..n {
+                                let idx = row_gidx[row]; if idx == usize::MAX { continue; }
+                                let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
+                                let off = idx * slots_per_group + agg_off;
+                                if v < hm_accum[off] { hm_accum[off] = v; }
+                            }
+                        }
+                        AggOp::MaxF64(col) | AggOp::MaxI64(col) => {
+                            let is_f64 = matches!(*op, AggOp::MaxF64(_));
+                            let f64_sl = if is_f64 { chunk.column(col).as_f64_slice() } else { None };
+                            let mut vbuf = [0i64; 2048];
+                            let i64_sl: Option<&[i64]> = if !is_f64 { i64_as_slice(chunk.column(col), &mut vbuf) } else { None };
+                            for row in 0..n {
+                                let idx = row_gidx[row]; if idx == usize::MAX { continue; }
+                                let v = if is_f64 { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
+                                let off = idx * slots_per_group + agg_off;
+                                if v > hm_accum[off] { hm_accum[off] = v; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Build output
+            let mut out_columns = Vec::new();
+            let mut out_types = Vec::new();
+            for &gi_col in &sel.group_by_indices {
+                let (name, dt) = &sel.table_schema[gi_col];
+                out_columns.push(name.clone());
+                out_types.push(*dt);
+            }
+            for (_, name, dt) in &sel.aggregates {
+                out_columns.push(name.clone());
+                out_types.push(*dt);
+            }
+            let mut rows: Vec<Vec<Value>> = Vec::with_capacity(group_keys.len());
+            for (hgi, &(k0, k1, k2)) in group_keys.iter().enumerate() {
+                let base = hgi * slots_per_group;
+                let mut row = Vec::with_capacity(3 + n_agg);
+                row.push(Value::Int(k0));
+                row.push(Value::Int(k1));
+                row.push(Value::Int(k2));
+                for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                    let off = base + ai * 2;
+                    match agg {
+                        AggregateExpr::Count => row.push(Value::Int(hm_accum[off] as i64)),
+                        AggregateExpr::Sum(_) => row.push(Value::Float(hm_accum[off])),
+                        AggregateExpr::Avg(_) => {
+                            let cnt = hm_accum[off + 1];
+                            row.push(Value::Float(if cnt > 0.0 { hm_accum[off] / cnt } else { 0.0 }));
+                        }
+                        AggregateExpr::Min(_) | AggregateExpr::Max(_) => row.push(Value::Float(hm_accum[off])),
+                        _ => {}
+                    }
+                }
+                rows.push(row);
+            }
+            rows.sort_by(|a, b| {
+                for i in 0..3usize {
+                    let cmp = match (&a[i], &b[i]) {
+                        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                        _ => std::cmp::Ordering::Equal,
+                    };
+                    if cmp != std::cmp::Ordering::Equal { return cmp; }
+                }
+                std::cmp::Ordering::Equal
+            });
+            return Some(QueryResult { columns: out_columns, types: out_types, rows });
+        }
+        // 3-key with small key space (≤1M groups): fall back to generic aggregate operator (TODO: dense 3D path)
+        if n_group_cols == 3 { return None; }
+
+        // Dense array: only for 1-key or 2-key GROUP BY
+        let mut accum = vec![0.0f64; total_groups * slots_per_group];
+        let mut group_active = vec![false; total_groups];
+        // For Min/Max, initialize to sentinel values
+        for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+            match agg {
+                AggregateExpr::Min(_) => {
+                    for gi in 0..total_groups {
+                        accum[gi * slots_per_group + ai * 2] = f64::MAX;
+                    }
+                }
+                AggregateExpr::Max(_) => {
+                    for gi in 0..total_groups {
+                        accum[gi * slots_per_group + ai * 2] = f64::MIN;
+                    }
+                }
+                _ => {}
+            }
+        }
 
         // Specialized fast paths for common 1-agg and 2-agg GROUP BY patterns
         let only_count = ops.len() == 1 && matches!(ops[0], AggOp::Count);

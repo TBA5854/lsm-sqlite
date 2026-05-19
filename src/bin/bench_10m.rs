@@ -45,6 +45,8 @@ fn main() {
         ("GB 2col COUNT",              "SELECT status, level, COUNT(*) FROM events GROUP BY status, level"),
         ("GB 2col AVG",                "SELECT status, level, AVG(amount) FROM events GROUP BY status, level"),
         ("GB filter SUM",              "SELECT status, SUM(amount) FROM events WHERE level > 500 GROUP BY status"),
+        ("GB 3col COUNT",              "SELECT status, level, user_id, COUNT(*) FROM events GROUP BY status, level, user_id"),
+        ("GB 3col SUM",                "SELECT status, level, user_id, SUM(amount) FROM events GROUP BY status, level, user_id"),
         ("TOP10 DESC",                 "SELECT id, amount FROM events ORDER BY amount DESC LIMIT 10"),
         ("TOP100 DESC",                "SELECT id, amount FROM events ORDER BY amount DESC LIMIT 100"),
         ("TOP10 ASC",                  "SELECT id, amount FROM events ORDER BY amount ASC LIMIT 10"),

@@ -35,6 +35,8 @@ QUERIES = [
     ("GB 2col COUNT",   "SELECT status, level, COUNT(*) FROM events GROUP BY status, level"),
     ("GB 2col AVG",     "SELECT status, level, AVG(amount) FROM events GROUP BY status, level"),
     ("GB filter SUM",   "SELECT status, SUM(amount) FROM events WHERE level > 500 GROUP BY status"),
+    ("GB 3col COUNT",   "SELECT status, level, user_id, COUNT(*) FROM events GROUP BY status, level, user_id"),
+    ("GB 3col SUM",     "SELECT status, level, user_id, SUM(amount) FROM events GROUP BY status, level, user_id"),
     ("TOP10 DESC",      "SELECT id, amount FROM events ORDER BY amount DESC LIMIT 10"),
     ("TOP100 DESC",     "SELECT id, amount FROM events ORDER BY amount DESC LIMIT 100"),
     ("TOP10 ASC",       "SELECT id, amount FROM events ORDER BY amount ASC LIMIT 10"),
@@ -183,8 +185,7 @@ def main():
     all_results["duckdb"] = bench_duckdb(ids, user_ids, statuses, levels, amounts)
     all_results["polars"] = bench_polars(ids, user_ids, statuses, levels, amounts)
 
-    # TiBeAtDB numbers from bench_10m (R7: eval_pred_mask stack alloc, DataChunk Arc columns,
-    #   filter.rs NOT bool array + pre-alloc, top_n.rs column-first typed gather)
+    # TiBeAtDB numbers from bench_10m (R8: 3-key GROUP BY AHashMap fast path + dictionary encoding commit)
     tbadb = {
         "COUNT(*)":        2.07,
         "SUM(amount)":     14.98,
@@ -196,11 +197,13 @@ def main():
         "COUNT WHERE AND": 7495.47,
         "AVG WHERE lt":    5774.74,
         "SUM WHERE neq":   7601.12,
-        "GB status COUNT": 5488.89,
-        "GB status SUM":   10619.44,
-        "GB 2col COUNT":   9667.15,
-        "GB 2col AVG":     22772.68,
-        "GB filter SUM":   10570.18,
+        "GB status COUNT": 5515.00,
+        "GB status SUM":   9884.39,
+        "GB 2col COUNT":   9483.79,
+        "GB 2col AVG":     24319.19,
+        "GB filter SUM":   10673.78,
+        "GB 3col COUNT":   126105.89,
+        "GB 3col SUM":     132593.09,
         "TOP10 DESC":      6360.25,
         "TOP100 DESC":     6475.29,
         "TOP10 ASC":       6273.97,
