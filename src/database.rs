@@ -108,6 +108,46 @@ fn get_f64_val(chunk: &DataChunk, col: usize, row: usize) -> f64 {
     0.0
 }
 
+/// For dictionary-encoded VARCHAR columns: decode all row-group dict pages into a global
+/// u8 index array (one byte per live row, 0-based global dict index). Returns (Arc<indices>, dict_strings).
+fn build_dict_idx(
+    buffer_mgr: &mut crate::storage::buffer::BufferManager,
+    deletion_vectors: &mut std::collections::HashMap<(String, u64), crate::storage::deletion_vector::DeletionVector>,
+    rg_metas: &[crate::storage::columnar::page_writer::RowGroupMeta],
+    varchar_col: usize,
+    table_name: &str,
+    vchunks: &[crate::execution::vector::DataChunk],
+) -> Option<(std::sync::Arc<Vec<u8>>, Vec<String>)> {
+    use crate::storage::columnar::page_reader::ColumnPageReader;
+    use ahash::AHashMap;
+    let mut global_dict: AHashMap<String, u8> = AHashMap::new();
+    let mut dict_list: Vec<String> = Vec::new();
+    let total_live: usize = vchunks.iter().map(|c| c.len()).sum();
+    let mut indices: Vec<u8> = Vec::with_capacity(total_live);
+    let mut reader = ColumnPageReader::new(buffer_mgr);
+    for rg in rg_metas {
+        if varchar_col >= rg.columns.len() { return None; }
+        let (_, col_meta) = &rg.columns[varchar_col];
+        let (raw_idx, local_dict) = reader.read_column_string_dict_raw(&col_meta.page_ids, col_meta.compression).ok()?;
+        let trans: Vec<u8> = local_dict.iter().map(|s| {
+            if let Some(&gi) = global_dict.get(s.as_str()) { gi }
+            else {
+                let gi = dict_list.len() as u8;
+                dict_list.push(s.clone());
+                global_dict.insert(s.clone(), gi);
+                gi
+            }
+        }).collect();
+        let dv = deletion_vectors.get(&(table_name.to_string(), rg.id));
+        let rg_rows = rg.row_count as usize;
+        for i in 0..rg_rows.min(raw_idx.len()) {
+            if let Some(dv) = dv { if dv.is_deleted(i) { continue; } }
+            indices.push(trans[raw_idx[i] as usize]);
+        }
+    }
+    Some((std::sync::Arc::new(indices), dict_list))
+}
+
 fn eval_pred_mask(pred: &crate::execution::operators::filter::Predicate, chunk: &DataChunk) -> Option<([u8; 2048], usize)> {
     use crate::execution::operators::filter::Predicate;
     let n = chunk.len();
@@ -248,6 +288,9 @@ pub struct Database {
     decoded_cache: HashMap<String, (std::sync::Arc<Vec<DataChunk>>, Vec<(String, DataType)>, u64, HashSet<usize>)>,
     /// Monotonically increasing write counter per table. Bumped on INSERT/UPDATE/DELETE.
     table_versions: HashMap<String, u64>,
+    /// Per-column dict-index cache: (table, col_idx) → (version, global_indices_u8, dict_strings).
+    /// Built once per version; reused by VARCHAR GROUP BY fast path to avoid re-decoding RG dict pages.
+    dict_idx_cache: HashMap<(String, usize), (u64, std::sync::Arc<Vec<u8>>, Vec<String>)>,
 }
 
 impl Database {
@@ -264,12 +307,14 @@ impl Database {
             txn_snapshot: None,
             decoded_cache: HashMap::new(),
             table_versions: HashMap::new(),
+            dict_idx_cache: HashMap::new(),
         }
     }
 
     /// Invalidate the decoded column cache for a table after any write.
     fn invalidate_decoded_cache(&mut self, table_name: &str) {
         self.decoded_cache.remove(table_name);
+        self.dict_idx_cache.retain(|(t, _), _| t != table_name);
         *self.table_versions.entry(table_name.to_string()).or_insert(0) += 1;
     }
 
@@ -1303,6 +1348,398 @@ impl Database {
             if global_min > global_max { return None; }
             Some((global_min, global_max))
         };
+
+        // VARCHAR GROUP BY fast path: string key columns can't use zone_range (no int min/max).
+        // Dictionary-encoded VARCHARs use raw u32 indices from storage → integer group keys.
+        let g0_is_varchar = matches!(sel.table_schema.get(g0), Some((_, crate::types::DataType::Varchar)));
+        let g1_is_varchar = n_group_cols >= 2 && matches!(sel.table_schema.get(g1), Some((_, crate::types::DataType::Varchar)));
+
+        if g0_is_varchar || g1_is_varchar {
+            // Only support: 1-key varchar, or 2-key where exactly one is varchar and one is int
+            let two_key_mixed = n_group_cols == 2 && (g0_is_varchar ^ g1_is_varchar);
+            if n_group_cols > 2 || (n_group_cols == 2 && !two_key_mixed) { return None; }
+
+            let (varchar_col, int_col) = if g0_is_varchar {
+                (g0, if n_group_cols == 2 { Some(g1) } else { None })
+            } else {
+                (g1, Some(g0))
+            };
+
+            // For 2-key, we need the int column's range from zone_range
+            let (int_range, int_min) = if let Some(ic) = int_col {
+                let (mn, mx) = zone_range(ic)?;
+                (mx - mn + 1, mn)
+            } else { (1, 0) };
+
+            // Load agg/filter cols from cache
+            let mut vneeded: Vec<usize> = vec![g0];
+            if n_group_cols >= 2 { vneeded.push(g1); }
+            for (agg, _, _) in &sel.aggregates {
+                match agg {
+                    AggregateExpr::Sum(c) | AggregateExpr::Avg(c)
+                    | AggregateExpr::Min(c) | AggregateExpr::Max(c) => {
+                        if !vneeded.contains(c) { vneeded.push(*c); }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(ref pred) = sel.filter { collect_pred_cols(pred, &mut vneeded); }
+
+            let cur_verv = *self.table_versions.get(table_name).unwrap_or(&0);
+            if self.decoded_cache.get(table_name).map_or(true, |(_, _, v, _)| *v != cur_verv)
+                || !vneeded.iter().all(|c| self.decoded_cache.get(table_name).map_or(false, |(_, _, _, d)| d.contains(c)))
+            {
+                let _ = self.load_table_as_datachunks_projected(table_name, Some(&vneeded));
+            }
+            let (vcached_arc, _, vcached_ver, _) = self.decoded_cache.get(table_name)?;
+            if *vcached_ver != cur_verv { return None; }
+            let vchunks = vcached_arc.clone();
+
+            let vn_agg = sel.aggregates.len();
+            let vslots = vn_agg * 2;
+
+            #[derive(Clone, Copy)]
+            enum VAggOp { Count, SumF64(usize), SumI64(usize), AvgF64(usize), AvgI64(usize), MinF64(usize), MinI64(usize), MaxF64(usize), MaxI64(usize) }
+            let mut vops: Vec<VAggOp> = Vec::with_capacity(vn_agg);
+            for chunk in vchunks.iter().take(1) {
+                for (agg, _, _) in &sel.aggregates {
+                    let op = match agg {
+                        AggregateExpr::Count => VAggOp::Count,
+                        AggregateExpr::Sum(c) => if chunk.column(*c).as_f64_slice().is_some() { VAggOp::SumF64(*c) } else { VAggOp::SumI64(*c) },
+                        AggregateExpr::Avg(c) => if chunk.column(*c).as_f64_slice().is_some() { VAggOp::AvgF64(*c) } else { VAggOp::AvgI64(*c) },
+                        AggregateExpr::Min(c) => if chunk.column(*c).as_f64_slice().is_some() { VAggOp::MinF64(*c) } else { VAggOp::MinI64(*c) },
+                        AggregateExpr::Max(c) => if chunk.column(*c).as_f64_slice().is_some() { VAggOp::MaxF64(*c) } else { VAggOp::MaxI64(*c) },
+                        _ => return None,
+                    };
+                    vops.push(op);
+                }
+            }
+            if vops.is_empty() { return None; }
+
+            use ahash::AHashMap;
+            let vhas_filter = sel.filter.is_some();
+            let vfilter_pred = sel.filter.clone();
+
+            // Check if varchar_col is dictionary-encoded in first row group
+            let rg_metas = {
+                let table = self.catalog.get_table(table_name)?;
+                table.row_groups.clone()
+            };
+            let is_dict = rg_metas.first()
+                .and_then(|rg| rg.columns.get(varchar_col))
+                .map_or(false, |(_, m)| m.encoding == crate::storage::columnar::encoding::EncodingType::Dictionary);
+
+            // Build per-row global dict indices from storage (bypasses decoded_cache for varchar col).
+            // Arc cache: first call decodes RG dict pages; subsequent calls clone Arc (atomic bump).
+            let (all_global_arc, global_dict_list): (std::sync::Arc<Vec<u8>>, Vec<String>) = if is_dict {
+                let cache_key = (table_name.to_string(), varchar_col);
+                // Extract from cache without holding borrow during potential mutation
+                let cached = self.dict_idx_cache.get(&cache_key).map(|(v, a, d)| (*v, std::sync::Arc::clone(a), d.clone()));
+                match cached {
+                    Some((cached_ver, arc, dict)) if cached_ver == cur_verv => (arc, dict),
+                    Some(_) => {
+                        self.dict_idx_cache.remove(&cache_key);
+                        let (arc, dict) = build_dict_idx(
+                            &mut self.buffer_mgr, &mut self.deletion_vectors,
+                            &rg_metas, varchar_col, table_name, &vchunks)?;
+                        self.dict_idx_cache.insert(cache_key, (cur_verv, std::sync::Arc::clone(&arc), dict.clone()));
+                        (arc, dict)
+                    }
+                    None => {
+                        let (arc, dict) = build_dict_idx(
+                            &mut self.buffer_mgr, &mut self.deletion_vectors,
+                            &rg_metas, varchar_col, table_name, &vchunks)?;
+                        self.dict_idx_cache.insert(cache_key, (cur_verv, std::sync::Arc::clone(&arc), dict.clone()));
+                        (arc, dict)
+                    }
+                }
+            } else {
+                // Non-dict varchar: fall back to AHashMap<String, u8> per row (correct, not fastest)
+                let mut dict_map: AHashMap<String, u8> = AHashMap::new();
+                let mut dict_list: Vec<String> = Vec::new();
+                let mut indices: Vec<u8> = Vec::new();
+                for chunk in vchunks.iter() {
+                    let str_vals = match chunk.column(varchar_col).as_str_slice() {
+                        Some(s) => s, None => return None,
+                    };
+                    for s in str_vals {
+                        let gi = if let Some(&gi) = dict_map.get(s.as_str()) { gi }
+                        else {
+                            let gi = dict_list.len() as u8;
+                            dict_list.push(s.clone());
+                            dict_map.insert(s.clone(), gi);
+                            gi
+                        };
+                        indices.push(gi);
+                    }
+                }
+                (std::sync::Arc::new(indices), dict_list)
+            };
+
+            let all_global_idx: &[u8] = &all_global_arc;
+            let n_dict = global_dict_list.len();
+            let total_groups = n_dict * int_range as usize;
+            if total_groups > 1_000_000 { return None; }
+
+            // Dense array accumulator: group key = dict_idx * int_range + (int_v - int_min)
+            let mut vhm_accum: Vec<f64> = vec![0.0f64; total_groups * vslots];
+            for gi in 0..total_groups {
+                for (ai, op) in vops.iter().enumerate() {
+                    match *op {
+                        VAggOp::MinF64(_) | VAggOp::MinI64(_) => vhm_accum[gi * vslots + ai * 2] = f64::MAX,
+                        VAggOp::MaxF64(_) | VAggOp::MaxI64(_) => vhm_accum[gi * vslots + ai * 2] = f64::MIN,
+                        _ => {}
+                    }
+                }
+            }
+            let mut vcounts: Vec<u64> = vec![0u64; total_groups];
+
+            // Fast path: COUNT(*) with no filter → single-pass loop (no vrow_gi intermediate)
+            if !vhas_filter && vops.len() == 1 && matches!(vops[0], VAggOp::Count) {
+                if int_col.is_none() {
+                    // Fully scalar sequential scan — no chunk boundaries needed
+                    for &gi in all_global_idx.iter() { vcounts[gi as usize] += 1; }
+                } else {
+                    let ic = int_col.unwrap();
+                    let mut row_off = 0;
+                    for chunk in vchunks.iter() {
+                        let vn = chunk.len();
+                        let idx_slice = &all_global_idx[row_off..row_off + vn];
+                        let mut ibuf = [0i64; 2048];
+                        let int_vals = match i64_as_slice(chunk.column(ic), &mut ibuf) { Some(s) => s, None => return None };
+                        for row in 0..vn {
+                            let d = idx_slice[row] as usize;
+                            let k = d * int_range as usize + (int_vals[row] - int_min) as usize;
+                            vcounts[k] += 1;
+                        }
+                        row_off += vn;
+                    }
+                }
+                for k in 0..total_groups { vhm_accum[k * vslots] = vcounts[k] as f64; }
+            } else if !vhas_filter && int_col.is_none() && vops.len() == 1 {
+                // Fast path: single SumF64 with no filter, no int_col → parallel scan of idx + agg col
+                let (is_f64_sum, agg_col) = match vops[0] {
+                    VAggOp::SumF64(c) => (true, c),
+                    VAggOp::SumI64(c) => (false, c),
+                    _ => (false, 0), // fall to generic below if not sum
+                };
+                if matches!(vops[0], VAggOp::SumF64(_) | VAggOp::SumI64(_)) {
+                    let mut row_off: usize = 0;
+                    for chunk in vchunks.iter() {
+                        let vn = chunk.len();
+                        let idx_slice = &all_global_idx[row_off..row_off + vn];
+                        if is_f64_sum {
+                            let vals = match chunk.column(agg_col).as_f64_slice() { Some(s) => s, None => return None };
+                            for row in 0..vn {
+                                let k = idx_slice[row] as usize;
+                                vhm_accum[k * vslots] += vals[row];
+                                vcounts[k] += 1;
+                            }
+                        } else {
+                            let mut vbuf = [0i64; 2048];
+                            let vals = match i64_as_slice(chunk.column(agg_col), &mut vbuf) { Some(s) => s, None => return None };
+                            for row in 0..vn {
+                                let k = idx_slice[row] as usize;
+                                vhm_accum[k * vslots] += vals[row] as f64;
+                                vcounts[k] += 1;
+                            }
+                        }
+                        row_off += vn;
+                    }
+                } else {
+                    // Other single-agg no-filter: fall to generic chunk loop
+                    let mut row_offset: usize = 0;
+                    for chunk in vchunks.iter() {
+                        let vn = chunk.len();
+                        let idx_slice = &all_global_idx[row_offset..row_offset + vn];
+                        let mut int_buf = [0i64; 2048];
+                        let int_vals: Option<&[i64]> = if let Some(ic) = int_col {
+                            match i64_as_slice(chunk.column(ic), &mut int_buf) { Some(s) => Some(s), None => return None }
+                        } else { None };
+                        for (ai, op) in vops.iter().enumerate() {
+                            let agg_off = ai * 2;
+                            match *op {
+                                VAggOp::Count => {
+                                    for row in 0..vn { let k = idx_slice[row] as usize; vhm_accum[k*vslots+agg_off]+=1.0; vcounts[k]+=1; }
+                                }
+                                VAggOp::SumF64(col)|VAggOp::AvgF64(col) => {
+                                    let vals=match chunk.column(col).as_f64_slice(){Some(s)=>s,None=>return None};
+                                    let is_avg=matches!(*op,VAggOp::AvgF64(_));
+                                    for row in 0..vn{let k=idx_slice[row]as usize;let b=k*vslots+agg_off;vhm_accum[b]+=vals[row];if is_avg{vhm_accum[b+1]+=1.0;}vcounts[k]+=1;}
+                                }
+                                VAggOp::SumI64(col)|VAggOp::AvgI64(col) => {
+                                    let mut b2=[0i64;2048];let vals=match i64_as_slice(chunk.column(col),&mut b2){Some(s)=>s,None=>return None};
+                                    let is_avg=matches!(*op,VAggOp::AvgI64(_));
+                                    for row in 0..vn{let k=idx_slice[row]as usize;let b=k*vslots+agg_off;vhm_accum[b]+=vals[row]as f64;if is_avg{vhm_accum[b+1]+=1.0;}vcounts[k]+=1;}
+                                }
+                                _ => {
+                                    for row in 0..vn{let k=idx_slice[row]as usize;vcounts[k]+=1;}
+                                }
+                            }
+                        }
+                        row_offset += vn;
+                    }
+                }
+            } else {
+
+            // Generic hot loop: row index into all_global_idx advances with cumulative chunk offsets
+            let mut row_offset: usize = 0;
+            for chunk in vchunks.iter() {
+                let vn = chunk.len();
+                let vmask = if vhas_filter {
+                    match eval_pred_mask(vfilter_pred.as_ref().unwrap(), chunk) {
+                        Some(t) => Some(t), None => return None,
+                    }
+                } else { None };
+
+                let mut int_buf = [0i64; 2048];
+                let int_vals: Option<&[i64]> = if let Some(ic) = int_col {
+                    match i64_as_slice(chunk.column(ic), &mut int_buf) {
+                        Some(s) => Some(s), None => return None,
+                    }
+                } else { None };
+
+                // Build per-row combined key index
+                let mut vrow_gi = [0u32; 2048];
+                let mut vrow_active = [false; 2048];
+                for row in 0..vn {
+                    if vmask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
+                    let d = all_global_idx[row_offset + row] as usize;
+                    let k = if int_col.is_some() {
+                        let iv = int_vals.unwrap()[row] - int_min;
+                        d * int_range as usize + iv as usize
+                    } else { d };
+                    vrow_gi[row] = k as u32;
+                    vrow_active[row] = true;
+                }
+
+                for (ai, op) in vops.iter().enumerate() {
+                    let agg_off = ai * 2;
+                    match *op {
+                        VAggOp::Count => {
+                            for row in 0..vn {
+                                if !vrow_active[row] { continue; }
+                                let k = vrow_gi[row] as usize;
+                                vhm_accum[k * vslots + agg_off] += 1.0;
+                                vcounts[k] += 1;
+                            }
+                        }
+                        VAggOp::SumF64(col) | VAggOp::AvgF64(col) => {
+                            let vals = match chunk.column(col).as_f64_slice() { Some(s) => s, None => return None };
+                            let is_avg = matches!(*op, VAggOp::AvgF64(_));
+                            for row in 0..vn {
+                                if !vrow_active[row] { continue; }
+                                let k = vrow_gi[row] as usize;
+                                let base = k * vslots + agg_off;
+                                vhm_accum[base] += vals[row];
+                                if is_avg { vhm_accum[base + 1] += 1.0; }
+                                vcounts[k] += 1;
+                            }
+                        }
+                        VAggOp::SumI64(col) | VAggOp::AvgI64(col) => {
+                            let mut vbuf2 = [0i64; 2048];
+                            let vals = match i64_as_slice(chunk.column(col), &mut vbuf2) { Some(s) => s, None => return None };
+                            let is_avg = matches!(*op, VAggOp::AvgI64(_));
+                            for row in 0..vn {
+                                if !vrow_active[row] { continue; }
+                                let k = vrow_gi[row] as usize;
+                                let base = k * vslots + agg_off;
+                                vhm_accum[base] += vals[row] as f64;
+                                if is_avg { vhm_accum[base + 1] += 1.0; }
+                                vcounts[k] += 1;
+                            }
+                        }
+                        VAggOp::MinF64(col) | VAggOp::MinI64(col) => {
+                            let is_f = matches!(*op, VAggOp::MinF64(_));
+                            let f64_sl = if is_f { chunk.column(col).as_f64_slice() } else { None };
+                            let mut vbuf2 = [0i64; 2048];
+                            let i64_sl: Option<&[i64]> = if !is_f { i64_as_slice(chunk.column(col), &mut vbuf2) } else { None };
+                            for row in 0..vn {
+                                if !vrow_active[row] { continue; }
+                                let k = vrow_gi[row] as usize;
+                                let v = if is_f { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
+                                let off = k * vslots + agg_off;
+                                if v < vhm_accum[off] { vhm_accum[off] = v; }
+                                vcounts[k] += 1;
+                            }
+                        }
+                        VAggOp::MaxF64(col) | VAggOp::MaxI64(col) => {
+                            let is_f = matches!(*op, VAggOp::MaxF64(_));
+                            let f64_sl = if is_f { chunk.column(col).as_f64_slice() } else { None };
+                            let mut vbuf2 = [0i64; 2048];
+                            let i64_sl: Option<&[i64]> = if !is_f { i64_as_slice(chunk.column(col), &mut vbuf2) } else { None };
+                            for row in 0..vn {
+                                if !vrow_active[row] { continue; }
+                                let k = vrow_gi[row] as usize;
+                                let v = if is_f { f64_sl.unwrap()[row] } else { i64_sl.unwrap()[row] as f64 };
+                                let off = k * vslots + agg_off;
+                                if v > vhm_accum[off] { vhm_accum[off] = v; }
+                                vcounts[k] += 1;
+                            }
+                        }
+                    }
+                }
+                row_offset += vn;
+            }
+            } // end else (generic chunk loop)
+
+            // Build output
+            let mut vout_cols: Vec<String> = Vec::new();
+            let mut vout_types: Vec<crate::types::DataType> = Vec::new();
+            for &gi_col in &sel.group_by_indices {
+                let (name, dt) = &sel.table_schema[gi_col];
+                vout_cols.push(name.clone());
+                vout_types.push(*dt);
+            }
+            for (_, name, dt) in &sel.aggregates {
+                vout_cols.push(name.clone());
+                vout_types.push(*dt);
+            }
+
+            let mut vrows: Vec<Vec<Value>> = Vec::new();
+            for gi in 0..total_groups {
+                if vcounts[gi] == 0 { continue; }
+                let d = gi / int_range as usize;
+                let k = gi % int_range as usize;
+                let base = gi * vslots;
+                let mut row = Vec::with_capacity(n_group_cols + vn_agg);
+                if n_group_cols == 1 {
+                    row.push(Value::String(global_dict_list[d].clone()));
+                } else if g0_is_varchar {
+                    row.push(Value::String(global_dict_list[d].clone()));
+                    row.push(Value::Int(int_min + k as i64));
+                } else {
+                    row.push(Value::Int(int_min + k as i64));
+                    row.push(Value::String(global_dict_list[d].clone()));
+                }
+                for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                    let off = base + ai * 2;
+                    match agg {
+                        AggregateExpr::Count => row.push(Value::Int(vhm_accum[off] as i64)),
+                        AggregateExpr::Sum(_) => row.push(Value::Float(vhm_accum[off])),
+                        AggregateExpr::Avg(_) => {
+                            let cnt = vhm_accum[off + 1];
+                            row.push(Value::Float(if cnt > 0.0 { vhm_accum[off] / cnt } else { 0.0 }));
+                        }
+                        AggregateExpr::Min(_) | AggregateExpr::Max(_) => row.push(Value::Float(vhm_accum[off])),
+                        _ => {}
+                    }
+                }
+                vrows.push(row);
+            }
+            vrows.sort_by(|a, b| {
+                for i in 0..n_group_cols {
+                    let cmp = match (&a[i], &b[i]) {
+                        (Value::String(x), Value::String(y)) => x.cmp(y),
+                        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                        _ => std::cmp::Ordering::Equal,
+                    };
+                    if cmp != std::cmp::Ordering::Equal { return cmp; }
+                }
+                std::cmp::Ordering::Equal
+            });
+            return Some(QueryResult { columns: vout_cols, types: vout_types, rows: vrows });
+        }
 
         let (min0, max0) = zone_range(g0)?;
         let range0 = (max0 - min0 + 1) as usize;

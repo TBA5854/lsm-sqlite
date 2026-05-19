@@ -100,6 +100,33 @@ impl<'a> ColumnPageReader<'a> {
         Ok(crate::execution::vector::Vector::new_i64(decode_i64(&encoded, encoding)?))
     }
 
+    /// For dictionary-encoded VARCHAR columns: return raw bit-packed indices and the per-page
+    /// dictionary entries without decoding strings per row. Avoids all per-row string allocation.
+    pub fn read_column_string_dict_raw(
+        &mut self,
+        page_ids: &[PageId],
+        comp: CompressionType,
+    ) -> Result<(Vec<u32>, Vec<String>), PageError> {
+        let compressed = self.read_pages(page_ids)?;
+        let encoded = compression::decompress(&compressed, comp).map_err(PageError::Io)?;
+        if encoded.len() < 4 {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let page_len = u32::from_le_bytes(encoded[..4].try_into().unwrap()) as usize;
+        if encoded.len() < 4 + page_len {
+            return Err(PageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "String dictionary page data truncated",
+            )));
+        }
+        let dict_page: StringDictionaryPage = bincode::deserialize(&encoded[4..4 + page_len])
+            .map_err(|e| PageError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
+        let mut cursor = std::io::Cursor::new(&encoded[4 + page_len..]);
+        let packed = BitPackedBlock::read_from(&mut cursor).map_err(PageError::Io)?;
+        let indices = BitPackDecoder::decode_u32(&packed);
+        Ok((indices, dict_page.entries))
+    }
+
     pub fn read_column_values(
         &mut self,
         page_ids: &[PageId],
