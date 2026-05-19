@@ -377,6 +377,10 @@ impl DataChunk {
         }
     }
 
+    pub fn replace_column(&mut self, idx: usize, v: Vector) {
+        self.columns[idx] = v;
+    }
+
     pub fn project(&self, col_indices: &[usize]) -> Self {
         let columns = col_indices.iter().map(|&i| self.columns[i].clone()).collect();
         Self {

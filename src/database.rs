@@ -883,7 +883,7 @@ impl Database {
             })
         }).collect();
 
-        let all_chunks = if let Some((existing_arc, _, _, _)) = existing_entry {
+        let mut all_chunks = if let Some((existing_arc, _, _, _)) = existing_entry {
             // Merge: splice newly decoded columns into existing cached chunks
             let existing = match std::sync::Arc::try_unwrap(existing_arc) {
                 Ok(v) => v,
@@ -951,6 +951,29 @@ impl Database {
             }
             chunks
         };
+
+        // Re-pack narrow integer columns in-place to cut DRAM reads during predicate scans.
+        // status (0–2, 2 bits): 80 MB → 2.5 MB; level (0–999, 10 bits): 80 MB → 12.5 MB.
+        for chunk in &mut all_chunks {
+            for ci in 0..chunk.columns.len() {
+                if let crate::execution::vector::VectorData::Int64(ref v) = chunk.columns[ci].data {
+                    if v.is_empty() { continue; }
+                    let min = *v.iter().min().unwrap();
+                    let max = *v.iter().max().unwrap();
+                    let bw = crate::storage::columnar::encoding::bitpack::optimal_bit_width(min, max);
+                    if bw == 0 || bw > 4 { continue; }
+                } else {
+                    continue;
+                }
+                let old = std::mem::replace(&mut chunk.columns[ci],
+                    crate::execution::vector::Vector::new_i64(vec![]));
+                if let crate::execution::vector::VectorData::Int64(vals) = old.data {
+                    let block = crate::storage::columnar::encoding::bitpack::BitPackEncoder::encode_i64(&vals);
+                    chunk.columns[ci] = crate::execution::vector::Vector::new_packed_int(
+                        block.data, block.bit_width, block.base, block.count);
+                }
+            }
+        }
 
         let mut all_decoded = already_decoded;
         all_decoded.extend(cols_to_decode.iter());
@@ -1371,7 +1394,7 @@ impl Database {
                             None => return Err(()),
                         }
                     } else { None };
-                    let k0s = match chunk.column(g0).as_i64_slice() { Some(s) => s, None => return Err(()) };
+                    let k0s = match chunk.column(g0).as_i64_cow() { Some(s) => s, None => return Err(()) };
                     if n_group_cols == 1 {
                         if let Some(ref m) = mask {
                             for (i, &k) in k0s.iter().enumerate() {
@@ -1380,12 +1403,12 @@ impl Database {
                                 }
                             }
                         } else {
-                            for &k in k0s {
+                            for &k in k0s.iter() {
                                 unsafe { *local.get_unchecked_mut((k - min0) as usize) += 1; }
                             }
                         }
                     } else {
-                        let k1s = match chunk.column(g1).as_i64_slice() { Some(s) => s, None => return Err(()) };
+                        let k1s = match chunk.column(g1).as_i64_cow() { Some(s) => s, None => return Err(()) };
                         for (i, &k0) in k0s.iter().enumerate() {
                             if mask.as_ref().map_or(true, |m| m[i] != 0) {
                                 let gi = (k0 - min0) as usize * range1 + (k1s[i] - min1) as usize;
@@ -1432,8 +1455,9 @@ impl Database {
                             None => return Err(()),
                         }
                     } else { None };
-                    let k0s = match chunk.column(g0).as_i64_slice() { Some(s) => s, None => return Err(()) };
-                    let k1s_opt = if n_group_cols == 2 { match chunk.column(g1).as_i64_slice() { Some(s) => Some(s), None => return Err(()) } } else { None };
+                    let k0s = match chunk.column(g0).as_i64_cow() { Some(s) => s, None => return Err(()) };
+                    let k1s_cow = if n_group_cols == 2 { match chunk.column(g1).as_i64_cow() { Some(s) => Some(s), None => return Err(()) } } else { None };
+                    let k1s_opt: Option<&[i64]> = k1s_cow.as_deref();
 
                     for (ai, op) in ops.iter().enumerate() {
                         let agg_off = ai * 2;
@@ -1472,7 +1496,7 @@ impl Database {
                                         }
                                     }
                                 } else {
-                                    let k1s = k1s_opt.unwrap();
+                                    let k1s = k1s_opt.unwrap();  // &[i64] — Copy
                                     for row in 0..n {
                                         if mask.as_ref().map_or(true, |m| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
@@ -1485,7 +1509,7 @@ impl Database {
                                 }
                             }
                             AggOp::SumI64(col) | AggOp::AvgI64(col) => {
-                                let vals = match chunk.column(col).as_i64_slice() { Some(s) => s, None => return Err(()) };
+                                let vals = match chunk.column(col).as_i64_cow() { Some(s) => s, None => return Err(()) };
                                 let is_avg = matches!(*op, AggOp::AvgI64(_));
                                 if n_group_cols == 1 {
                                     for row in 0..n {
@@ -1498,7 +1522,7 @@ impl Database {
                                         }
                                     }
                                 } else {
-                                    let k1s = k1s_opt.unwrap();
+                                    let k1s = k1s_opt.as_ref().unwrap();
                                     for row in 0..n {
                                         if mask.as_ref().map_or(true, |m| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
@@ -1513,7 +1537,8 @@ impl Database {
                             AggOp::MinF64(col) | AggOp::MinI64(col) => {
                                 let is_f64 = matches!(*op, AggOp::MinF64(_));
                                 let f64_sl = if is_f64 { chunk.column(col).as_f64_slice() } else { None };
-                                let i64_sl = if !is_f64 { chunk.column(col).as_i64_slice() } else { None };
+                                let i64_cow = if !is_f64 { chunk.column(col).as_i64_cow() } else { None };
+                                let i64_sl: Option<&[i64]> = i64_cow.as_deref();
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl.is_none() { return Err(()); }
                                 if n_group_cols == 1 {
                                     for row in 0..n {
@@ -1541,7 +1566,8 @@ impl Database {
                             AggOp::MaxF64(col) | AggOp::MaxI64(col) => {
                                 let is_f64 = matches!(*op, AggOp::MaxF64(_));
                                 let f64_sl = if is_f64 { chunk.column(col).as_f64_slice() } else { None };
-                                let i64_sl = if !is_f64 { chunk.column(col).as_i64_slice() } else { None };
+                                let i64_cow = if !is_f64 { chunk.column(col).as_i64_cow() } else { None };
+                                let i64_sl: Option<&[i64]> = i64_cow.as_deref();
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl.is_none() { return Err(()); }
                                 if n_group_cols == 1 {
                                     for row in 0..n {
@@ -1613,8 +1639,10 @@ impl Database {
                             None => return None,
                         }
                     } else { None };
-                    let key0_slice = chunk.column(g0).as_i64_slice()?;
-                    let key1_slice: Option<&[i64]> = if n_group_cols == 2 { Some(chunk.column(g1).as_i64_slice()?) } else { None };
+                    let key0_cow = chunk.column(g0).as_i64_cow()?;
+                    let key1_cow = if n_group_cols == 2 { Some(chunk.column(g1).as_i64_cow()?) } else { None };
+                    let key0_slice: &[i64] = key0_cow.as_ref();
+                    let key1_slice: Option<&[i64]> = key1_cow.as_deref();
 
                     for (ai, op) in ops.iter().enumerate() {
                         let agg_off = ai * 2;
@@ -1666,7 +1694,8 @@ impl Database {
                                 }
                             }
                             AggOp::SumI64(col) | AggOp::AvgI64(col) => {
-                                let vals = chunk.column(col).as_i64_slice()?;
+                                let vals_cow = chunk.column(col).as_i64_cow()?;
+                                let vals: &[i64] = &vals_cow;
                                 let is_avg = matches!(*op, AggOp::AvgI64(_));
                                 if n_group_cols == 1 {
                                     for row in 0..n {
@@ -1694,7 +1723,8 @@ impl Database {
                             AggOp::MinF64(col) | AggOp::MinI64(col) => {
                                 let is_f64 = matches!(*op, AggOp::MinF64(_));
                                 let f64_sl = if is_f64 { chunk.column(col).as_f64_slice() } else { None };
-                                let i64_sl_min = if !is_f64 { chunk.column(col).as_i64_slice() } else { None };
+                                let i64_cow_min = if !is_f64 { chunk.column(col).as_i64_cow() } else { None };
+                                let i64_sl_min: Option<&[i64]> = i64_cow_min.as_deref();
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl_min.is_none() { return None; }
                                 if n_group_cols == 1 {
                                     for row in 0..n {
@@ -1722,7 +1752,8 @@ impl Database {
                             AggOp::MaxF64(col) | AggOp::MaxI64(col) => {
                                 let is_f64 = matches!(*op, AggOp::MaxF64(_));
                                 let f64_sl = if is_f64 { chunk.column(col).as_f64_slice() } else { None };
-                                let i64_sl = if !is_f64 { chunk.column(col).as_i64_slice() } else { None };
+                                let i64_cow_max = if !is_f64 { chunk.column(col).as_i64_cow() } else { None };
+                                let i64_sl: Option<&[i64]> = i64_cow_max.as_deref();
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl.is_none() { return None; }
                                 if n_group_cols == 1 {
                                     for row in 0..n {
@@ -1970,12 +2001,13 @@ impl Database {
         macro_rules! late_mat_kernel {
             ($eval_pred:expr, $chunk:expr, $n:expr,
              $ops:expr, $sums:expr, $counts:expr, $mins:expr, $maxs:expr) => {{
-                // Pass 1: pred scan → compact index list
-                let mut indices: Vec<u32> = Vec::with_capacity($n);
+                // Pass 1: pred scan → compact index list (stack buffer; max chunk = 2048)
+                let mut indices = [0u32; 2048];
+                let mut mc = 0usize;
                 for row in 0..$n {
-                    if $eval_pred(row) { indices.push(row as u32); }
+                    if $eval_pred(row) { indices[mc] = row as u32; mc += 1; }
                 }
-                let mc = indices.len();
+                let indices = &indices[..mc];
 
                 // Pass 2: per agg op, gather only matching rows
                 for (ai, agg_op) in $ops.iter().enumerate() {
@@ -1984,37 +2016,37 @@ impl Database {
                         FAggOp::SumF64(col) | FAggOp::AvgF64(col) => {
                             let Some(agg_s) = $chunk.column(col).as_f64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
                             let mut s = 0.0f64;
-                            for &idx in &indices { s += agg_s[idx as usize]; }
+                            for &idx in indices { s += agg_s[idx as usize]; }
                             $sums[ai] = s; $counts[ai] = mc as u64;
                         }
                         FAggOp::SumI64(col) | FAggOp::AvgI64(col) => {
                             let Some(agg_s) = $chunk.column(col).as_i64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
                             let mut s = 0.0f64;
-                            for &idx in &indices { s += agg_s[idx as usize] as f64; }
+                            for &idx in indices { s += agg_s[idx as usize] as f64; }
                             $sums[ai] = s; $counts[ai] = mc as u64;
                         }
                         FAggOp::MinF64(col) => {
                             let Some(agg_s) = $chunk.column(col).as_f64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
                             let mut v = f64::MAX;
-                            for &idx in &indices { if agg_s[idx as usize] < v { v = agg_s[idx as usize]; } }
+                            for &idx in indices { if agg_s[idx as usize] < v { v = agg_s[idx as usize]; } }
                             $mins[ai] = v;
                         }
                         FAggOp::MinI64(col) => {
                             let Some(agg_s) = $chunk.column(col).as_i64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
                             let mut v = f64::MAX;
-                            for &idx in &indices { let x = agg_s[idx as usize] as f64; if x < v { v = x; } }
+                            for &idx in indices { let x = agg_s[idx as usize] as f64; if x < v { v = x; } }
                             $mins[ai] = v;
                         }
                         FAggOp::MaxF64(col) => {
                             let Some(agg_s) = $chunk.column(col).as_f64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
                             let mut v = f64::MIN;
-                            for &idx in &indices { if agg_s[idx as usize] > v { v = agg_s[idx as usize]; } }
+                            for &idx in indices { if agg_s[idx as usize] > v { v = agg_s[idx as usize]; } }
                             $maxs[ai] = v;
                         }
                         FAggOp::MaxI64(col) => {
                             let Some(agg_s) = $chunk.column(col).as_i64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
                             let mut v = f64::MIN;
-                            for &idx in &indices { let x = agg_s[idx as usize] as f64; if x > v { v = x; } }
+                            for &idx in indices { let x = agg_s[idx as usize] as f64; if x > v { v = x; } }
                             $maxs[ai] = v;
                         }
                     }
@@ -2094,22 +2126,67 @@ impl Database {
 
             match &fused_pred {
                 FusedPred::IntCmp { col, op, val } => {
-                    let Some(ps) = chunk.column(*col).as_i64_slice() else {
-                        return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false };
-                    };
-                    // Probe first 256 rows to estimate selectivity. < 20% → late-mat
-                    // (gather only matching rows from agg col instead of full branchless scan).
-                    let use_late = has_agg_col && {
-                        let p = n.min(256);
-                        let hits: u32 = (0..p).map(|r| eval_fused_i64(ps[r], *val, *op) as u32).sum();
-                        hits * 5 < p as u32
-                    };
-                    if use_late {
-                        late_mat_kernel!(|row: usize| eval_fused_i64(ps[row], *val, *op) != 0,
-                                         chunk, n, ops, sums, counts, mins, maxs);
+                    if let Some(ps) = chunk.column(*col).as_i64_slice() {
+                        // HOT PATH: Int64 column (level, user_id, id, amount-as-int).
+                        let use_late = has_agg_col && {
+                            let p = n.min(256);
+                            let hits: u32 = (0..p).map(|r| eval_fused_i64(ps[r], *val, *op) as u32).sum();
+                            hits * 5 < p as u32
+                        };
+                        if use_late {
+                            late_mat_kernel!(|row: usize| eval_fused_i64(ps[row], *val, *op) != 0,
+                                             chunk, n, ops, sums, counts, mins, maxs);
+                        } else {
+                            fused_kernel!(|row: usize| eval_fused_i64(ps[row], *val, *op),
+                                           chunk, n, ops, sums, counts, mins, maxs);
+                        }
+                    } else if let Some((data, bw, base, _)) = chunk.column(*col).as_packed_int() {
+                        use crate::storage::columnar::encoding::bitpack::unpack_value;
+                        // Byte-scan fast path: COUNT-only + Eq + byte-aligned bw.
+                        if matches!(op, CmpOp2::Eq) && bw > 0 && bw <= 8 && 8 % bw == 0
+                            && ops.iter().all(|o| matches!(o, FAggOp::Count))
+                        {
+                            let target = (*val - base) as u64;
+                            let mask = (1u64 << bw) - 1;
+                            let bpv = (8 / bw) as usize;
+                            let full_bytes = n / bpv;
+                            let mut cnt = 0u64;
+                            for &byte in &data[..full_bytes] {
+                                for shift in (0u32..8).step_by(bw as usize) {
+                                    cnt += (((byte >> shift) as u64 & mask) == target) as u64;
+                                }
+                            }
+                            for i in (full_bytes * bpv)..n {
+                                cnt += (unpack_value(data, i as u64, bw) == target) as u64;
+                            }
+                            for (ai, agg_op) in ops.iter().enumerate() {
+                                if matches!(agg_op, FAggOp::Count) { counts[ai] = cnt; }
+                            }
+                        } else {
+                            // General packed path: per-row unpack (no allocation overhead).
+                            // bw ≤ 4 by construction; for 2-bit ~8 ops/row, cheaper than Cow alloc.
+                            let use_late = has_agg_col && {
+                                let p = n.min(256);
+                                let hits: u32 = (0..p).map(|r| {
+                                    let v = unpack_value(data, r as u64, bw) as i64 + base;
+                                    eval_fused_i64(v, *val, *op) as u32
+                                }).sum();
+                                hits * 5 < p as u32
+                            };
+                            if use_late {
+                                late_mat_kernel!(|row: usize| {
+                                    let v = unpack_value(data, row as u64, bw) as i64 + base;
+                                    eval_fused_i64(v, *val, *op) != 0
+                                }, chunk, n, ops, sums, counts, mins, maxs);
+                            } else {
+                                fused_kernel!(|row: usize| {
+                                    let v = unpack_value(data, row as u64, bw) as i64 + base;
+                                    eval_fused_i64(v, *val, *op)
+                                }, chunk, n, ops, sums, counts, mins, maxs);
+                            }
+                        }
                     } else {
-                        fused_kernel!(|row: usize| eval_fused_i64(ps[row], *val, *op),
-                                       chunk, n, ops, sums, counts, mins, maxs);
+                        return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false };
                     }
                 }
                 FusedPred::FloatCmp { col, op, val } => {
@@ -2130,26 +2207,32 @@ impl Database {
                     }
                 }
                 FusedPred::AndIntInt { col_a, op_a, val_a, col_b, op_b, val_b } => {
-                    let Some(ps_a) = chunk.column(*col_a).as_i64_slice() else {
-                        return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false };
+                    // Decode both pred columns upfront so the combined loop is LLVM-vectorizable.
+                    // PackedInt columns are decoded to Cow::Owned; Int64 columns are Cow::Borrowed (zero-copy).
+                    let cow_a = match chunk.column(*col_a).as_i64_cow() {
+                        Some(c) => c,
+                        None => return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false },
                     };
-                    let Some(ps_b) = chunk.column(*col_b).as_i64_slice() else {
-                        return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false };
+                    let cow_b = match chunk.column(*col_b).as_i64_cow() {
+                        Some(c) => c,
+                        None => return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false },
                     };
+                    let ps_a: &[i64] = &cow_a;
+                    let ps_b: &[i64] = &cow_b;
+                    let eval_a = |row: usize| eval_fused_i64(ps_a[row], *val_a, *op_a);
+                    let eval_b = |row: usize| eval_fused_i64(ps_b[row], *val_b, *op_b);
                     let use_late = has_agg_col && {
                         let p = n.min(256);
-                        let hits: u32 = (0..p).map(|r| {
-                            (eval_fused_i64(ps_a[r], *val_a, *op_a) & eval_fused_i64(ps_b[r], *val_b, *op_b)) as u32
-                        }).sum();
+                        let hits: u32 = (0..p).map(|r| (eval_a(r) & eval_b(r)) as u32).sum();
                         hits * 5 < p as u32
                     };
                     if use_late {
                         late_mat_kernel!(
-                            |row: usize| (eval_fused_i64(ps_a[row], *val_a, *op_a) & eval_fused_i64(ps_b[row], *val_b, *op_b)) != 0,
+                            |row: usize| (eval_a(row) & eval_b(row)) != 0,
                             chunk, n, ops, sums, counts, mins, maxs);
                     } else {
                         fused_kernel!(
-                            |row: usize| eval_fused_i64(ps_a[row], *val_a, *op_a) & eval_fused_i64(ps_b[row], *val_b, *op_b),
+                            |row: usize| eval_a(row) & eval_b(row),
                             chunk, n, ops, sums, counts, mins, maxs);
                     }
                 }
@@ -2448,21 +2531,28 @@ impl Database {
             // Parallel 2-key: per-thread heaps then merge. For 2-key the column memory
             // footprint is already 3 columns, and rayon speedup outweighs threshold loss.
             let thread_heaps: Vec<Option<BinaryHeap<HeapEntry>>> = chunks.par_iter().enumerate().map(|(ci, chunk)| {
+                use crate::storage::columnar::encoding::bitpack::unpack_value;
                 let sk0_f64 = chunk.column(col0).as_f64_slice();
-                let sk0_i64 = chunk.column(col0).as_i64_slice();
+                let sk0_i64 = if sk0_f64.is_none() { chunk.column(col0).as_i64_slice() } else { None };
+                let sk0_packed = if sk0_f64.is_none() && sk0_i64.is_none() { chunk.column(col0).as_packed_int() } else { None };
                 let sk1_f64 = chunk.column(col1).as_f64_slice();
-                let sk1_i64 = chunk.column(col1).as_i64_slice();
-                if sk0_f64.is_none() && sk0_i64.is_none() { return None; }
-                if sk1_f64.is_none() && sk1_i64.is_none() { return None; }
+                let sk1_i64 = if sk1_f64.is_none() { chunk.column(col1).as_i64_slice() } else { None };
+                let sk1_packed = if sk1_f64.is_none() && sk1_i64.is_none() { chunk.column(col1).as_packed_int() } else { None };
+                if sk0_f64.is_none() && sk0_i64.is_none() && sk0_packed.is_none() { return None; }
+                if sk1_f64.is_none() && sk1_i64.is_none() && sk1_packed.is_none() { return None; }
                 let n = chunk.len();
                 let mut local_heap: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(need + 1);
                 for row in 0..n {
                     let k0 = if let Some(s) = sk0_f64 { s[row] }
                              else if let Some(s) = sk0_i64 { s[row] as f64 }
-                             else { return None; };
+                             else if let Some((d, bw, base, _)) = sk0_packed {
+                                 (unpack_value(d, row as u64, bw) as i64 + base) as f64
+                             } else { return None; };
                     let k1 = if let Some(s) = sk1_f64 { s[row] }
                              else if let Some(s) = sk1_i64 { s[row] as f64 }
-                             else { return None; };
+                             else if let Some((d, bw, base, _)) = sk1_packed {
+                                 (unpack_value(d, row as u64, bw) as i64 + base) as f64
+                             } else { return None; };
                     let key = (f64_to_sort_key(k0, desc0) as u128) << 64
                             | f64_to_sort_key(k1, desc1) as u128;
                     let entry = HeapEntry { key, ci: ci as u32, ri: row as u32 };

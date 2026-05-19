@@ -203,6 +203,16 @@ fn eval_comparison(
                 }
             }
         }
+        (VectorData::PackedInt { data, bit_width, base, count }, Value::Int(tv)) => {
+            use crate::storage::columnar::encoding::bitpack::unpack_value;
+            let bw = *bit_width; let b = *base; let c = *count as usize;
+            for i in 0..n.min(c) {
+                if vec.validity[i] {
+                    let v = unpack_value(data, i as u64, bw) as i64 + b;
+                    if cmp_fn(v.cmp(tv)) { indices.push(i as u32); }
+                }
+            }
+        }
         _ => {
             return Err(ExecutionError::TypeMismatch(format!(
                 "cannot compare {:?} with {:?}",
