@@ -146,6 +146,48 @@ impl TopNOperator {
         }
     }
 
+    /// Column-first typed gather: avoids Value boxing for Int64/Float64 columns.
+    /// `index_fn` maps each winner entry to (chunk_idx, row_idx).
+    fn gather_typed<T, F>(&self, winners: &[T], index_fn: F) -> DataChunk
+    where
+        F: Fn(&T) -> (usize, usize),
+    {
+        let ncols = self.schema.len();
+        let nrows = winners.len();
+        let columns: Vec<Vector> = (0..ncols).map(|col_j| {
+            // Try Int64 direct path
+            let mut i64_vals: Vec<i64> = Vec::with_capacity(nrows);
+            let mut all_i64 = true;
+            for w in winners {
+                let (ci, ri) = index_fn(w);
+                match self.fast_chunks[ci].column(col_j).as_i64_slice() {
+                    Some(s) if ri < s.len() => i64_vals.push(s[ri]),
+                    _ => { all_i64 = false; break; }
+                }
+            }
+            if all_i64 { return Vector::new_i64(i64_vals); }
+
+            // Try Float64 direct path
+            let mut f64_vals: Vec<f64> = Vec::with_capacity(nrows);
+            let mut all_f64 = true;
+            for w in winners {
+                let (ci, ri) = index_fn(w);
+                match self.fast_chunks[ci].column(col_j).as_f64_slice() {
+                    Some(s) if ri < s.len() => f64_vals.push(s[ri]),
+                    _ => { all_f64 = false; break; }
+                }
+            }
+            if all_f64 { return Vector::new_f64(f64_vals); }
+
+            // Fallback: Value boxing (handles PackedInt, Varchar, etc.)
+            let vals: Vec<Value> = winners.iter()
+                .map(|w| { let (ci, ri) = index_fn(w); self.fast_chunks[ci].column(col_j).get_value(ri) })
+                .collect();
+            Vector::from_values(&vals)
+        }).collect();
+        DataChunk::new(columns)
+    }
+
     fn fast_finalize(&mut self) -> Option<DataChunk> {
         if self.fast_heap.is_empty() { return None; }
         let need = self.k + self.offset;
@@ -160,21 +202,9 @@ impl TopNOperator {
         let winners = &sorted[start..end];
         if winners.is_empty() { return None; }
 
-        // Fetch full rows for the winning (chunk_idx, row_idx) pairs
-        let ncols = self.schema.len();
-        let mut col_vecs: Vec<Vec<Value>> = (0..ncols).map(|_| Vec::with_capacity(winners.len())).collect();
-
-        for &(_, ci, ri) in winners {
-            let row = self.fast_chunks[ci].get_row(ri);
-            for (c, v) in row.into_iter().enumerate().take(ncols) {
-                col_vecs[c].push(v);
-            }
-        }
-
-        let columns: Vec<Vector> = col_vecs.into_iter()
-            .map(|vals| Vector::from_values(&vals)).collect();
+        let chunk = self.gather_typed(winners, |&(_, ci, ri)| (ci, ri));
         self.stats.rows_out += winners.len() as u64;
-        Some(DataChunk::new(columns))
+        Some(chunk)
     }
 
     // ── Fast path 2: two i64 keys packed into u128 ───────────────────────────
@@ -269,16 +299,9 @@ impl TopNOperator {
         let winners = &sorted[start..end];
         if winners.is_empty() { return None; }
 
-        let ncols = self.schema.len();
-        let mut col_vecs: Vec<Vec<Value>> = (0..ncols).map(|_| Vec::with_capacity(winners.len())).collect();
-        for &(_, ci, ri) in winners {
-            for (c, v) in self.fast_chunks[ci].get_row(ri).into_iter().enumerate().take(ncols) {
-                col_vecs[c].push(v);
-            }
-        }
-        let columns: Vec<Vector> = col_vecs.into_iter().map(|v| Vector::from_values(&v)).collect();
+        let chunk = self.gather_typed(winners, |&(_, ci, ri)| (ci, ri));
         self.stats.rows_out += winners.len() as u64;
-        Some(DataChunk::new(columns))
+        Some(chunk)
     }
 
     // ── Slow path: Vec<Value> heap ────────────────────────────────────────────

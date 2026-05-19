@@ -126,11 +126,11 @@ fn evaluate_predicate(
         Predicate::Not(inner) => {
             let inner_sel = evaluate_predicate(inner, chunk)?;
             let n = chunk.physical_len();
-            let mut set = std::collections::HashSet::new();
+            let mut excluded = [false; 2048];
             for &idx in &inner_sel.indices {
-                set.insert(idx);
+                excluded[idx as usize] = true;
             }
-            let inverted: Vec<u32> = (0..n as u32).filter(|i| !set.contains(i)).collect();
+            let inverted: Vec<u32> = (0..n as u32).filter(|&i| !excluded[i as usize]).collect();
             Ok(SelectionVector::from_indices(inverted))
         }
     }
@@ -151,7 +151,7 @@ fn eval_comparison(
 
     let vec = chunk.column(col_idx);
     let n = vec.len();
-    let mut indices = Vec::new();
+    let mut indices = Vec::with_capacity(n / 4);
 
     match (&vec.data, target) {
         (VectorData::Int64(data), Value::Int(tv)) => {

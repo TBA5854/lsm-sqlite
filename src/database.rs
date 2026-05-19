@@ -108,14 +108,15 @@ fn get_f64_val(chunk: &DataChunk, col: usize, row: usize) -> f64 {
     0.0
 }
 
-fn eval_pred_mask(pred: &crate::execution::operators::filter::Predicate, chunk: &DataChunk) -> Option<Vec<u8>> {
+fn eval_pred_mask(pred: &crate::execution::operators::filter::Predicate, chunk: &DataChunk) -> Option<([u8; 2048], usize)> {
     use crate::execution::operators::filter::Predicate;
     let n = chunk.len();
 
     #[inline(always)]
-    fn cmp_i64(s: &[i64], val: i64, f: fn(i64, i64) -> bool) -> Vec<u8> {
-        let mut out = vec![0u8; s.len()];
-        let chunks_exact = s.len() / 4 * 4;
+    fn cmp_i64(s: &[i64], val: i64, f: fn(i64, i64) -> bool) -> ([u8; 2048], usize) {
+        let mut out = [0u8; 2048];
+        let n = s.len();
+        let chunks_exact = n / 4 * 4;
         let mut i = 0;
         while i < chunks_exact {
             out[i]     = f(s[i], val) as u8;
@@ -124,14 +125,15 @@ fn eval_pred_mask(pred: &crate::execution::operators::filter::Predicate, chunk: 
             out[i + 3] = f(s[i + 3], val) as u8;
             i += 4;
         }
-        while i < s.len() { out[i] = f(s[i], val) as u8; i += 1; }
-        out
+        while i < n { out[i] = f(s[i], val) as u8; i += 1; }
+        (out, n)
     }
 
     #[inline(always)]
-    fn cmp_f64(s: &[f64], val: f64, f: fn(f64, f64) -> bool) -> Vec<u8> {
-        let mut out = vec![0u8; s.len()];
-        let chunks_exact = s.len() / 4 * 4;
+    fn cmp_f64(s: &[f64], val: f64, f: fn(f64, f64) -> bool) -> ([u8; 2048], usize) {
+        let mut out = [0u8; 2048];
+        let n = s.len();
+        let chunks_exact = n / 4 * 4;
         let mut i = 0;
         while i < chunks_exact {
             out[i]     = f(s[i], val) as u8;
@@ -140,8 +142,8 @@ fn eval_pred_mask(pred: &crate::execution::operators::filter::Predicate, chunk: 
             out[i + 3] = f(s[i + 3], val) as u8;
             i += 4;
         }
-        while i < s.len() { out[i] = f(s[i], val) as u8; i += 1; }
-        out
+        while i < n { out[i] = f(s[i], val) as u8; i += 1; }
+        (out, n)
     }
 
     macro_rules! cmp_i64_col {
@@ -181,21 +183,21 @@ fn eval_pred_mask(pred: &crate::execution::operators::filter::Predicate, chunk: 
         }
         Predicate::Ge(col, Value::Int(val)) => cmp_i64_col!(*col, *val, |a, b| a >= b),
         Predicate::And(a, b) => {
-            let mut ma = eval_pred_mask(a, chunk)?;
-            let mb = eval_pred_mask(b, chunk)?;
-            for i in 0..ma.len() { ma[i] &= mb[i]; }
-            Some(ma)
+            let (mut ma, n) = eval_pred_mask(a, chunk)?;
+            let (mb, _) = eval_pred_mask(b, chunk)?;
+            for i in 0..n { ma[i] &= mb[i]; }
+            Some((ma, n))
         }
         Predicate::Or(a, b) => {
-            let mut ma = eval_pred_mask(a, chunk)?;
-            let mb = eval_pred_mask(b, chunk)?;
-            for i in 0..ma.len() { ma[i] |= mb[i]; }
-            Some(ma)
+            let (mut ma, n) = eval_pred_mask(a, chunk)?;
+            let (mb, _) = eval_pred_mask(b, chunk)?;
+            for i in 0..n { ma[i] |= mb[i]; }
+            Some((ma, n))
         }
         Predicate::Not(inner) => {
-            let mut m = eval_pred_mask(inner, chunk)?;
-            for v in m.iter_mut() { *v ^= 1; }
-            Some(m)
+            let (mut m, n) = eval_pred_mask(inner, chunk)?;
+            for v in m[..n].iter_mut() { *v ^= 1; }
+            Some((m, n))
         }
         _ => None,
     }
@@ -905,7 +907,8 @@ impl Database {
             let mut offset = 0;
             for chunk in existing {
                 let len = chunk.len();
-                let mut cols = chunk.columns;
+                let mut cols = std::sync::Arc::try_unwrap(chunk.columns)
+                    .unwrap_or_else(|a| (*a).clone());
                 for ci in 0..cols.len().min(num_cols) {
                     if let Some(ref full_vec) = new_full_vectors[ci] {
                         let end = (offset + len).min(total_rows);
@@ -968,22 +971,25 @@ impl Database {
         // status (0–2, 2 bits): 80 MB → 2.5 MB; level (0–999, 10 bits): 80 MB → 12.5 MB.
         for chunk in &mut all_chunks {
             for ci in 0..chunk.columns.len() {
-                if let crate::execution::vector::VectorData::Int64(ref v) = chunk.columns[ci].data {
-                    if v.is_empty() { continue; }
-                    let min = *v.iter().min().unwrap();
-                    let max = *v.iter().max().unwrap();
-                    let bw = crate::storage::columnar::encoding::bitpack::optimal_bit_width(min, max);
-                    if bw == 0 || bw > 4 { continue; }
-                } else {
-                    continue;
-                }
-                let old = std::mem::replace(&mut chunk.columns[ci],
+                // Read-only check (shared borrow released at end of block)
+                let should_pack = if let crate::execution::vector::VectorData::Int64(ref v) = chunk.columns[ci].data {
+                    if v.is_empty() { false } else {
+                        let min = *v.iter().min().unwrap();
+                        let max = *v.iter().max().unwrap();
+                        let bw = crate::storage::columnar::encoding::bitpack::optimal_bit_width(min, max);
+                        bw > 0 && bw <= 4
+                    }
+                } else { false };
+                if !should_pack { continue; }
+                // Mutation path: get mutable access through Arc (count=1 here, so no clone)
+                let cols = std::sync::Arc::make_mut(&mut chunk.columns);
+                let old = std::mem::replace(&mut cols[ci],
                     crate::execution::vector::Vector::new_i64(vec![]));
                 if let crate::execution::vector::VectorData::Int64(vals) = old.data {
                     // Arc::try_unwrap avoids cloning if this is the only reference (always true here).
                     let v = std::sync::Arc::try_unwrap(vals).unwrap_or_else(|a| (*a).clone());
                     let block = crate::storage::columnar::encoding::bitpack::BitPackEncoder::encode_i64(&v);
-                    chunk.columns[ci] = crate::execution::vector::Vector::new_packed_int(
+                    cols[ci] = crate::execution::vector::Vector::new_packed_int(
                         block.data, block.bit_width, block.base, block.count);
                 }
             }
@@ -1404,14 +1410,14 @@ impl Database {
                 |mut local, chunk| {
                     let mask = if has_filter {
                         match eval_pred_mask(filter_pred.as_ref().unwrap(), chunk) {
-                            Some(m) => Some(m),
+                            Some(t) => Some(t),
                             None => return Err(()),
                         }
                     } else { None };
                     let mut buf_k0 = [0i64; 2048];
                     let k0s = match i64_as_slice(chunk.column(g0), &mut buf_k0) { Some(s) => s, None => return Err(()) };
                     if n_group_cols == 1 {
-                        if let Some(ref m) = mask {
+                        if let Some((ref m, _)) = mask {
                             for (i, &k) in k0s.iter().enumerate() {
                                 if m[i] != 0 {
                                     unsafe { *local.get_unchecked_mut((k - min0) as usize) += 1; }
@@ -1426,7 +1432,7 @@ impl Database {
                         let mut buf_k1 = [0i64; 2048];
                         let k1s = match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => s, None => return Err(()) };
                         for (i, &k0) in k0s.iter().enumerate() {
-                            if mask.as_ref().map_or(true, |m| m[i] != 0) {
+                            if mask.as_ref().map_or(true, |(m, _)| m[i] != 0) {
                                 let gi = (k0 - min0) as usize * range1 + (k1s[i] - min1) as usize;
                                 unsafe { *local.get_unchecked_mut(gi) += 1; }
                             }
@@ -1465,9 +1471,9 @@ impl Database {
                 || (accum_init.clone(), vec![false; total_groups]),
                 |(mut local_accum, mut local_active), chunk| {
                     let n = chunk.len();
-                    let mask: Option<Vec<u8>> = if has_filter {
+                    let mask = if has_filter {
                         match eval_pred_mask(filter_pred.as_ref().unwrap(), chunk) {
-                            Some(m) => Some(m),
+                            Some(t) => Some(t),
                             None => return Err(()),
                         }
                     } else { None };
@@ -1484,7 +1490,7 @@ impl Database {
                             AggOp::Count => {
                                 if n_group_cols == 1 {
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize;
                                             local_active[gi] = true;
                                             local_accum[gi * slots_per_group + agg_off] += 1.0;
@@ -1493,7 +1499,7 @@ impl Database {
                                 } else {
                                     let k1s = k1s_opt.unwrap();
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
                                             local_active[gi] = true;
                                             local_accum[gi * slots_per_group + agg_off] += 1.0;
@@ -1506,7 +1512,7 @@ impl Database {
                                 let is_avg = matches!(*op, AggOp::AvgF64(_));
                                 if n_group_cols == 1 {
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize;
                                             local_active[gi] = true;
                                             let base = gi * slots_per_group + agg_off;
@@ -1517,7 +1523,7 @@ impl Database {
                                 } else {
                                     let k1s = k1s_opt.unwrap();  // &[i64] — Copy
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
                                             local_active[gi] = true;
                                             let base = gi * slots_per_group + agg_off;
@@ -1533,7 +1539,7 @@ impl Database {
                                 let is_avg = matches!(*op, AggOp::AvgI64(_));
                                 if n_group_cols == 1 {
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize;
                                             local_active[gi] = true;
                                             let base = gi * slots_per_group + agg_off;
@@ -1544,7 +1550,7 @@ impl Database {
                                 } else {
                                     let k1s = k1s_opt.as_ref().unwrap();
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
                                             local_active[gi] = true;
                                             let base = gi * slots_per_group + agg_off;
@@ -1562,7 +1568,7 @@ impl Database {
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl.is_none() { return Err(()); }
                                 if n_group_cols == 1 {
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize;
                                             local_active[gi] = true;
                                             let off = gi * slots_per_group + agg_off;
@@ -1573,7 +1579,7 @@ impl Database {
                                 } else {
                                     let k1s = k1s_opt.unwrap();
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
                                             local_active[gi] = true;
                                             let off = gi * slots_per_group + agg_off;
@@ -1591,7 +1597,7 @@ impl Database {
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl.is_none() { return Err(()); }
                                 if n_group_cols == 1 {
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize;
                                             local_active[gi] = true;
                                             let off = gi * slots_per_group + agg_off;
@@ -1602,7 +1608,7 @@ impl Database {
                                 } else {
                                     let k1s = k1s_opt.unwrap();
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (k0s[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
                                             local_active[gi] = true;
                                             let off = gi * slots_per_group + agg_off;
@@ -1655,7 +1661,7 @@ impl Database {
                     let n = chunk.len();
                     let mask = if has_filter {
                         match eval_pred_mask(filter_pred.as_ref().unwrap(), chunk) {
-                            Some(m) => Some(m),
+                            Some(t) => Some(t),
                             None => return None,
                         }
                     } else { None };
@@ -1672,7 +1678,7 @@ impl Database {
                             AggOp::Count => {
                                 if n_group_cols == 1 {
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (key0_slice[row] - min0) as usize;
                                             group_active[gi] = true;
                                             accum[gi * slots_per_group + agg_off] += 1.0;
@@ -1681,7 +1687,7 @@ impl Database {
                                 } else {
                                     let k1s = key1_slice.unwrap();
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (key0_slice[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
                                             group_active[gi] = true;
                                             accum[gi * slots_per_group + agg_off] += 1.0;
@@ -1694,7 +1700,7 @@ impl Database {
                                 let is_avg = matches!(*op, AggOp::AvgF64(_));
                                 if n_group_cols == 1 {
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (key0_slice[row] - min0) as usize;
                                             group_active[gi] = true;
                                             let base = gi * slots_per_group + agg_off;
@@ -1705,7 +1711,7 @@ impl Database {
                                 } else {
                                     let k1s = key1_slice.unwrap();
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (key0_slice[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
                                             group_active[gi] = true;
                                             let base = gi * slots_per_group + agg_off;
@@ -1721,7 +1727,7 @@ impl Database {
                                 let is_avg = matches!(*op, AggOp::AvgI64(_));
                                 if n_group_cols == 1 {
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (key0_slice[row] - min0) as usize;
                                             group_active[gi] = true;
                                             let base = gi * slots_per_group + agg_off;
@@ -1732,7 +1738,7 @@ impl Database {
                                 } else {
                                     let k1s = key1_slice.unwrap();
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (key0_slice[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
                                             group_active[gi] = true;
                                             let base = gi * slots_per_group + agg_off;
@@ -1750,7 +1756,7 @@ impl Database {
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl_min.is_none() { return None; }
                                 if n_group_cols == 1 {
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (key0_slice[row] - min0) as usize;
                                             group_active[gi] = true;
                                             let off = gi * slots_per_group + agg_off;
@@ -1761,7 +1767,7 @@ impl Database {
                                 } else {
                                     let k1s = key1_slice.unwrap();
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (key0_slice[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
                                             group_active[gi] = true;
                                             let off = gi * slots_per_group + agg_off;
@@ -1779,7 +1785,7 @@ impl Database {
                                 if is_f64 && f64_sl.is_none() || !is_f64 && i64_sl.is_none() { return None; }
                                 if n_group_cols == 1 {
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (key0_slice[row] - min0) as usize;
                                             group_active[gi] = true;
                                             let off = gi * slots_per_group + agg_off;
@@ -1790,7 +1796,7 @@ impl Database {
                                 } else {
                                     let k1s = key1_slice.unwrap();
                                     for row in 0..n {
-                                        if mask.as_ref().map_or(true, |m| m[row] != 0) {
+                                        if mask.as_ref().map_or(true, |(m, _)| m[row] != 0) {
                                             let gi = (key0_slice[row] - min0) as usize * range1 + (k1s[row] - min1) as usize;
                                             group_active[gi] = true;
                                             let off = gi * slots_per_group + agg_off;
@@ -2312,8 +2318,8 @@ impl Database {
                     }
                 }
                 FusedPred::Compound => {
-                    let mask = match eval_pred_mask(pred, chunk) {
-                        Some(m) => m,
+                    let (mask, _) = match eval_pred_mask(pred, chunk) {
+                        Some(t) => t,
                         None => return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false },
                     };
                     for (ai, op) in ops.iter().enumerate() {

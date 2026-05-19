@@ -283,7 +283,8 @@ impl SelectionVector {
 
 #[derive(Debug, Clone)]
 pub struct DataChunk {
-    pub columns: Vec<Vector>,
+    /// Arc-wrapped so DataChunk::clone() is a refcount bump, not a Vec memcpy.
+    pub columns: Arc<Vec<Vector>>,
     pub selection: Option<SelectionVector>,
     /// Explicit row count override. When None, len() uses columns[0].len() (the normal path).
     /// Set by new_with_len() when placeholder columns may have wrong lengths.
@@ -292,13 +293,13 @@ pub struct DataChunk {
 
 impl DataChunk {
     pub fn new(columns: Vec<Vector>) -> Self {
-        Self { columns, selection: None, len_override: None }
+        Self { columns: Arc::new(columns), selection: None, len_override: None }
     }
 
     /// Like new() but stores an explicit logical row count.
     /// Used when some column slots contain zero-allocation placeholders.
     pub fn new_with_len(columns: Vec<Vector>, len: usize) -> Self {
-        Self { columns, selection: None, len_override: Some(len) }
+        Self { columns: Arc::new(columns), selection: None, len_override: Some(len) }
     }
 
     pub fn column(&self, idx: usize) -> &Vector {
@@ -342,7 +343,8 @@ impl DataChunk {
     pub fn compact(&mut self) {
         if let Some(ref sel) = self.selection {
             let new_len = sel.len();
-            self.columns = self.columns.iter().map(|c| c.filter(sel)).collect();
+            let new_cols: Vec<Vector> = self.columns.iter().map(|c| c.filter(sel)).collect();
+            self.columns = Arc::new(new_cols);
             self.selection = None;
             // Placeholder columns (empty vecs from projection pushdown) stay empty
             // after filter, so columns[0].len() may be 0. Keep len_override to
@@ -352,13 +354,13 @@ impl DataChunk {
     }
 
     pub fn replace_column(&mut self, idx: usize, v: Vector) {
-        self.columns[idx] = v;
+        Arc::make_mut(&mut self.columns)[idx] = v;
     }
 
     pub fn project(&self, col_indices: &[usize]) -> Self {
-        let columns = col_indices.iter().map(|&i| self.columns[i].clone()).collect();
+        let columns: Vec<Vector> = col_indices.iter().map(|&i| self.columns[i].clone()).collect();
         Self {
-            columns,
+            columns: Arc::new(columns),
             selection: self.selection.clone(),
             len_override: None,
         }

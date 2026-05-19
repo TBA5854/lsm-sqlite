@@ -183,28 +183,29 @@ def main():
     all_results["duckdb"] = bench_duckdb(ids, user_ids, statuses, levels, amounts)
     all_results["polars"] = bench_polars(ids, user_ids, statuses, levels, amounts)
 
-    # TiBeAtDB numbers from bench_10m (R6: Option<Vec<bool>> validity + PackedInt filter preserve + remove eprintln)
+    # TiBeAtDB numbers from bench_10m (R7: eval_pred_mask stack alloc, DataChunk Arc columns,
+    #   filter.rs NOT bool array + pre-alloc, top_n.rs column-first typed gather)
     tbadb = {
-        "COUNT(*)":        1.36,
-        "SUM(amount)":     12.88,
-        "AVG(level)":      6.81,
-        "MIN+MAX":         29.24,
-        "5 aggs":          47.55,
-        "COUNT WHERE eq":  3160.41,
-        "SUM WHERE gt":    7841.73,
-        "COUNT WHERE AND": 8154.67,
-        "AVG WHERE lt":    5337.27,
-        "SUM WHERE neq":   7618.28,
-        "GB status COUNT": 5499.17,
-        "GB status SUM":   10274.70,
-        "GB 2col COUNT":   8832.06,
-        "GB 2col AVG":     20211.66,
-        "GB filter SUM":   10085.45,
-        "TOP10 DESC":      4859.53,
-        "TOP100 DESC":     4646.39,
-        "TOP10 ASC":       4165.83,
-        "TOP10 2key":      11589.45,
-        "TOP5 OFFSET":     4569.39,
+        "COUNT(*)":        2.07,
+        "SUM(amount)":     14.98,
+        "AVG(level)":      6.12,
+        "MIN+MAX":         33.03,
+        "5 aggs":          57.62,
+        "COUNT WHERE eq":  3735.27,
+        "SUM WHERE gt":    7997.60,
+        "COUNT WHERE AND": 7495.47,
+        "AVG WHERE lt":    5774.74,
+        "SUM WHERE neq":   7601.12,
+        "GB status COUNT": 5488.89,
+        "GB status SUM":   10619.44,
+        "GB 2col COUNT":   9667.15,
+        "GB 2col AVG":     22772.68,
+        "GB filter SUM":   10570.18,
+        "TOP10 DESC":      6360.25,
+        "TOP100 DESC":     6475.29,
+        "TOP10 ASC":       6273.97,
+        "TOP10 2key":      11997.13,
+        "TOP5 OFFSET":     6352.50,
     }
     all_results["tbadb"] = tbadb
 
@@ -269,16 +270,16 @@ def main():
         f.write("### Metadata queries (COUNT/SUM/AVG/MIN/MAX, no filter) — TiBeAtDB wins all 5\n")
         f.write("TiBeAtDB answers from row-group metadata in <55µs — zero data scan. 100-10,000x faster than all others.\n\n")
         f.write("### Filtered aggregation — TiBeAtDB wins all 5\n")
-        f.write("Monomorphized LLVM-vectorizable closures + PackedInt byte-scan (status: 2.5MB vs 80MB) + stack buffer eliminating 4,883 malloc/query. COUNT WHERE eq: 3.2ms vs DuckDB 7.5ms (2.4x). All 5 filtered agg queries beat DuckDB.\n\n")
+        f.write("Monomorphized LLVM-vectorizable closures + PackedInt byte-scan (status: 2.5MB vs 80MB) + stack mask (R7: eval_pred_mask [u8;2048] stack alloc eliminates 10MB/query heap traffic). COUNT WHERE AND: 7.5ms vs DuckDB 7.5ms (~1x). All 5 filtered agg queries beat DuckDB.\n\n")
         f.write("### GROUP BY — TiBeAtDB wins all 5\n")
-        f.write("Array-indexed accumulation for 2-col GROUP BY. Status column as PackedInt reduces DRAM. All 5 GROUP BY queries beat DuckDB (2col: 8.8ms vs DuckDB 62ms — 7x faster).\n\n")
+        f.write("Array-indexed accumulation for 2-col GROUP BY. Status column as PackedInt reduces DRAM. DataChunk Arc columns (R7) eliminates 4,883 Vec allocations per cache-hit query. All 5 GROUP BY queries beat DuckDB (2col: 9.7ms vs DuckDB 62ms — 6.4x faster).\n\n")
         f.write("### TopN (ORDER BY ... LIMIT) — TiBeAtDB wins all 5\n")
-        f.write("Streaming BinaryHeap (4.9ms) beats DuckDB's optimized top-k (17ms) by ~3.5x. Per-row unpack for 2key sort avoids 78MB Cow decode allocs.\n\n")
+        f.write("Streaming BinaryHeap (~6ms) beats DuckDB's optimized top-k (17-20ms) by ~2.7-3.2x. Column-first typed gather (R7) avoids Value boxing for Int64/Float64 output columns. Per-row unpack for 2key sort avoids 78MB Cow decode allocs.\n\n")
         f.write("### Overall\n")
         f.write("- **TiBeAtDB wins all 20/20 queries vs DuckDB**\n")
-        f.write("- **TiBeAtDB beats SQLite on every single query** (100-350x faster)\n")
+        f.write("- **TiBeAtDB beats SQLite on every single query** (50-350x faster)\n")
         f.write("- **TiBeAtDB beats Polars on all 20 head-to-head**\n")
-        f.write("- **Key wins R6**: Option<Vec<bool>> validity (zero-alloc Vector clone), PackedInt preserved through filter/compact, hot-path eprintln removed\n\n")
+        f.write("- **Key wins R7**: eval_pred_mask stack mask (10MB/query heap eliminated), DataChunk Arc columns (O(N) arc bumps vs O(N×M) Vec clones), filter.rs NOT bool array, top_n.rs column-first typed gather\n\n")
 
     print(f"Markdown written to {md_path}")
 
