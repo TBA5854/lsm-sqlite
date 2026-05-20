@@ -2208,99 +2208,84 @@ impl Database {
         let has_filter = sel.filter.is_some();
 
         if let Some(mut counts) = count_only_accum {
-            if n_group_cols == 1 {
-                // 1-key COUNT: sequential scan — rayon overhead (~3ms) outweighs parallelism
-                // benefit when total_groups ≤ 65536 and accum fits in L2.
-                for chunk in chunks.iter() {
+            use rayon::prelude::*;
+            let filter_pred = sel.filter.clone();
+            let merged: Option<Vec<u32>> = chunks.par_iter().try_fold(
+                || vec![0u32; total_groups],
+                |mut local, chunk| {
                     let n = chunk.len();
                     let mask = if has_filter {
-                        match eval_pred_mask(sel.filter.as_ref().unwrap(), chunk) {
+                        match eval_pred_mask(filter_pred.as_ref().unwrap(), chunk) {
                             Some(t) => Some(t),
-                            None => return None,
+                            None => return Err(()),
                         }
                     } else { None };
-                    if mask.is_none() {
-                        // PackedInt bw=2: 4 values per byte, avoids full i64 decode.
+                    // PackedInt bw=2 fast path for 1-key COUNT (no filter): 4 values/byte
+                    if n_group_cols == 1 && mask.is_none() {
                         if let Some((data, 2, base, packed_count)) = chunk.column(g0).as_packed_int() {
                             let n_bytes = packed_count as usize / 4;
                             let adj = base - min0;
                             for &byte in &data[..n_bytes] {
                                 unsafe {
-                                    *counts.get_unchecked_mut(((byte & 3) as i64 + adj) as usize) += 1;
-                                    *counts.get_unchecked_mut((((byte >> 2) & 3) as i64 + adj) as usize) += 1;
-                                    *counts.get_unchecked_mut((((byte >> 4) & 3) as i64 + adj) as usize) += 1;
-                                    *counts.get_unchecked_mut((((byte >> 6) & 3) as i64 + adj) as usize) += 1;
+                                    *local.get_unchecked_mut(((byte & 3) as i64 + adj) as usize) += 1;
+                                    *local.get_unchecked_mut((((byte >> 2) & 3) as i64 + adj) as usize) += 1;
+                                    *local.get_unchecked_mut((((byte >> 4) & 3) as i64 + adj) as usize) += 1;
+                                    *local.get_unchecked_mut((((byte >> 6) & 3) as i64 + adj) as usize) += 1;
                                 }
                             }
                             for bit_off in 0..(packed_count as usize - n_bytes * 4) {
                                 let v = ((data[n_bytes] >> (bit_off * 2)) & 3) as i64 + adj;
-                                unsafe { *counts.get_unchecked_mut(v as usize) += 1; }
+                                unsafe { *local.get_unchecked_mut(v as usize) += 1; }
                             }
-                            continue;
+                            return Ok(local);
                         }
                     }
-                    let mut buf = [0i64; 2048];
-                    let ks = match i64_as_slice(chunk.column(g0), &mut buf) { Some(s) => s, None => return None };
-                    if let Some((ref m, _)) = mask {
-                        for (i, &k) in ks[..n].iter().enumerate() {
-                            if m[i] != 0 { unsafe { *counts.get_unchecked_mut((k - min0) as usize) += 1; } }
-                        }
-                    } else {
-                        for &k in &ks[..n] {
-                            unsafe { *counts.get_unchecked_mut((k - min0) as usize) += 1; }
-                        }
-                    }
-                }
-            } else {
-                use rayon::prelude::*;
-                let filter_pred = sel.filter.clone();
-                // fold+reduce: one Vec<u32> per rayon thread, not per chunk.
-                let merged: Option<Vec<u32>> = chunks.par_iter().try_fold(
-                    || vec![0u32; total_groups],
-                    |mut local, chunk| {
-                        let mask = if has_filter {
-                            match eval_pred_mask(filter_pred.as_ref().unwrap(), chunk) {
-                                Some(t) => Some(t),
-                                None => return Err(()),
-                            }
-                        } else { None };
-                        let mut buf_k0 = [0i64; 2048];
-                        let k0s = match i64_as_slice(chunk.column(g0), &mut buf_k0) { Some(s) => s, None => return Err(()) };
-                        if n_group_cols == 2 {
-                            let mut buf_k1 = [0i64; 2048];
-                            let k1s = match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => s, None => return Err(()) };
-                            for (i, &k0) in k0s.iter().enumerate() {
-                                if mask.as_ref().map_or(true, |(m, _)| m[i] != 0) {
-                                    let gi = (k0 - min0) as usize * range1 + (k1s[i] - min1) as usize;
-                                    unsafe { *local.get_unchecked_mut(gi) += 1; }
-                                }
+                    let mut buf_k0 = [0i64; 2048];
+                    let k0s = match i64_as_slice(chunk.column(g0), &mut buf_k0) { Some(s) => s, None => return Err(()) };
+                    if n_group_cols == 1 {
+                        if let Some((ref m, _)) = mask {
+                            for (i, &k) in k0s[..n].iter().enumerate() {
+                                if m[i] != 0 { unsafe { *local.get_unchecked_mut((k - min0) as usize) += 1; } }
                             }
                         } else {
-                            let mut buf_k1 = [0i64; 2048];
-                            let mut buf_k2 = [0i64; 2048];
-                            let k1s = match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => s, None => return Err(()) };
-                            let k2s = match i64_as_slice(chunk.column(g2), &mut buf_k2) { Some(s) => s, None => return Err(()) };
-                            let r12 = range1 * range2;
-                            for (i, &k0) in k0s.iter().enumerate() {
-                                if mask.as_ref().map_or(true, |(m, _)| m[i] != 0) {
-                                    let gi = (k0 - min0) as usize * r12 + (k1s[i] - min1) as usize * range2 + (k2s[i] - min2) as usize;
-                                    unsafe { *local.get_unchecked_mut(gi) += 1; }
-                                }
+                            for &k in &k0s[..n] {
+                                unsafe { *local.get_unchecked_mut((k - min0) as usize) += 1; }
                             }
                         }
-                        Ok(local)
-                    },
-                ).try_reduce(
-                    || vec![0u32; total_groups],
-                    |mut a, b| { for i in 0..total_groups { a[i] += b[i]; } Ok(a) },
-                ).ok();
-                let counts_merged = match merged {
-                    Some(c) => c,
-                    None => return None,
-                };
-                for (gi, &c) in counts_merged.iter().enumerate() {
-                    if c > 0 { counts[gi] = c; }
-                }
+                    } else if n_group_cols == 2 {
+                        let mut buf_k1 = [0i64; 2048];
+                        let k1s = match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => s, None => return Err(()) };
+                        for (i, &k0) in k0s.iter().enumerate() {
+                            if mask.as_ref().map_or(true, |(m, _)| m[i] != 0) {
+                                let gi = (k0 - min0) as usize * range1 + (k1s[i] - min1) as usize;
+                                unsafe { *local.get_unchecked_mut(gi) += 1; }
+                            }
+                        }
+                    } else {
+                        let mut buf_k1 = [0i64; 2048];
+                        let mut buf_k2 = [0i64; 2048];
+                        let k1s = match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => s, None => return Err(()) };
+                        let k2s = match i64_as_slice(chunk.column(g2), &mut buf_k2) { Some(s) => s, None => return Err(()) };
+                        let r12 = range1 * range2;
+                        for (i, &k0) in k0s.iter().enumerate() {
+                            if mask.as_ref().map_or(true, |(m, _)| m[i] != 0) {
+                                let gi = (k0 - min0) as usize * r12 + (k1s[i] - min1) as usize * range2 + (k2s[i] - min2) as usize;
+                                unsafe { *local.get_unchecked_mut(gi) += 1; }
+                            }
+                        }
+                    }
+                    Ok(local)
+                },
+            ).try_reduce(
+                || vec![0u32; total_groups],
+                |mut a, b| { for i in 0..total_groups { a[i] += b[i]; } Ok(a) },
+            ).ok();
+            let counts_merged = match merged {
+                Some(c) => c,
+                None => return None,
+            };
+            for (gi, &c) in counts_merged.iter().enumerate() {
+                if c > 0 { counts[gi] = c; }
             }
             for gi in 0..total_groups {
                 if counts[gi] > 0 {
@@ -3673,17 +3658,25 @@ impl Database {
                     Some((col_min, (col_max - col_min + 1) as usize))
                 })();
                 if let Some((col_min, range)) = bitset_result {
-                    let mut bitset = vec![0u64; (range + 63) / 64];
-                    for chunk in chunks.iter() {
-                        let mut buf = [0i64; 2048];
-                        if let Some(s) = i64_as_slice(chunk.column(col), &mut buf) {
-                            for &v in &s[..chunk.len()] {
-                                let idx = (v - col_min) as usize;
-                                bitset[idx >> 6] |= 1u64 << (idx & 63);
+                    let nbits = (range + 63) / 64;
+                    use rayon::prelude::*;
+                    let merged_bitset = chunks.par_iter().fold(
+                        || vec![0u64; nbits],
+                        |mut local, chunk| {
+                            let mut buf = [0i64; 2048];
+                            if let Some(s) = i64_as_slice(chunk.column(col), &mut buf) {
+                                for &v in &s[..chunk.len()] {
+                                    let idx = (v - col_min) as usize;
+                                    local[idx >> 6] |= 1u64 << (idx & 63);
+                                }
                             }
-                        }
-                    }
-                    let count: i64 = bitset.iter().map(|w| w.count_ones() as i64).sum();
+                            local
+                        },
+                    ).reduce(
+                        || vec![0u64; nbits],
+                        |mut a, b| { for i in 0..nbits { a[i] |= b[i]; } a },
+                    );
+                    let count: i64 = merged_bitset.iter().map(|w| w.count_ones() as i64).sum();
                     return Some(QueryResult {
                         columns: vec![name.clone()],
                         types: vec![*dt],
@@ -4394,8 +4387,9 @@ impl Database {
         // gb_lookup is read-only after construction; each thread gets its own flat accumulator
         // (tiny: gb_range_r × n_agg × 8B = typically 80-160 bytes), so merge is negligible.
         let mut ran_parallel = false;
-        if use_dense_key && use_flat_gb && left_filter.is_none() && right_pred.is_none() {
+        if use_dense_key && use_flat_gb && right_pred.is_none() {
             use rayon::prelude::*;
+            let left_filter_par = left_filter.clone();
             let n_threads = rayon::current_num_threads().max(1);
             let nc = left_chunks.len();
             let csz = (nc + n_threads - 1) / n_threads;
@@ -4422,6 +4416,9 @@ impl Database {
                     let mut fgc = vec![0u32; gr];
                     for chunk in &left_chunks[start..end] {
                         let n = chunk.len();
+                        let mask: Option<([u8; 2048], usize)> = if let Some(ref lf) = left_filter_par {
+                            match eval_pred_mask(lf, chunk) { Some(m) => Some(m), None => continue, }
+                        } else { None };
                         let mut key_buf = [0i64; 2048];
                         let keys = match i64_as_slice(chunk.column(lkc), &mut key_buf) {
                             Some(s) => s, None => continue,
@@ -4451,7 +4448,7 @@ impl Database {
                                 *gl.get_unchecked(i2), *gl.get_unchecked(i3),
                             )};
                             for (dr, g) in [(0, g0), (1, g1), (2, g2), (3, g3)] {
-                                if g != i64::MIN {
+                                if g != i64::MIN && mask.as_ref().map_or(true, |(m, _)| m[row + dr] != 0) {
                                     let gi = (g - gm) as usize;
                                     fgc[gi] += 1;
                                     for (ai, &(kind, _)) in agg_ops.iter().enumerate() {
@@ -4466,6 +4463,7 @@ impl Database {
                             row += 4;
                         }
                         for row in row..n {
+                            if mask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
                             let i = (keys[row] - km) as usize;
                             if i >= gl.len() { continue; }
                             let g = unsafe { *gl.get_unchecked(i) };
@@ -4491,6 +4489,50 @@ impl Database {
                 for i in 0..flat_grp_cnt.len() { flat_grp_cnt[i] += tfgc[i]; }
             }
             ran_parallel = true;
+        }
+
+        // Parallel COUNT-only for no-GB JOINs (handles left_filter + right_pred together)
+        if !ran_parallel && use_dense_key && right_gb_col.is_none() {
+            let count_only = sel.aggregates.iter().all(|(a, _, _)| matches!(a, AggregateExpr::Count | AggregateExpr::CountColumn(_)));
+            if count_only {
+                use rayon::prelude::*;
+                let left_filter_par2 = left_filter.clone();
+                let n_threads = rayon::current_num_threads().max(1);
+                let nc = left_chunks.len();
+                let csz = (nc + n_threads - 1) / n_threads;
+                let rv = &right_vec[..];
+                let km = key_min_r;
+                let kr = key_range_r;
+                let lkc = left_key_col;
+                let rp = &right_pred;
+                let total_count: u64 = (0usize..n_threads).into_par_iter().map(|tid| {
+                    let start = tid * csz;
+                    let end = (start + csz).min(nc);
+                    let mut local_count = 0u64;
+                    for chunk in &left_chunks[start..end] {
+                        let n = chunk.len();
+                        let mask: Option<([u8; 2048], usize)> = if let Some(ref lf) = left_filter_par2 {
+                            match eval_pred_mask(lf, chunk) { Some(m) => Some(m), None => continue, }
+                        } else { None };
+                        let mut key_buf = [0i64; 2048];
+                        let keys = match i64_as_slice(chunk.column(lkc), &mut key_buf) {
+                            Some(s) => s, None => continue,
+                        };
+                        for row in 0..n {
+                            if mask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
+                            let idx = (keys[row] - km) as usize;
+                            if idx >= kr { continue; }
+                            let (present, _, filter_val) = unsafe { *rv.get_unchecked(idx) };
+                            if !present { continue; }
+                            if !check_right(rp, filter_val) { continue; }
+                            local_count += 1;
+                        }
+                    }
+                    local_count
+                }).sum();
+                for ai in 0..n_agg { no_gb_cnt[ai] = total_count as f64; }
+                ran_parallel = true;
+            }
         }
 
         if !ran_parallel { for chunk in left_chunks.iter() {

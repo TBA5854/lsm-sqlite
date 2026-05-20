@@ -647,7 +647,7 @@ def write_results(all_results, tbadb):
     md_path = os.path.join(os.path.dirname(__file__), "..", "results", "big_bench.md")
     with open(md_path, "w") as f:
         f.write("# Big Benchmark — 7 Engines, 10M Rows\n\n")
-        f.write("**Date**: 2026-05-20  \n")
+        f.write("**Date**: 2026-05-21  \n")
         f.write("**Rows**: 10,000,000 events (6 cols) + 10,000 users (3 cols)  \n")
         f.write("**Mode**: All engines in-memory. TiBeAtDB via Rust binary.  \n\n")
         f.write("N/A = not supported. SKIP = runtime error.\n\n")
@@ -719,50 +719,50 @@ def main():
     ev    = generate_events()
     users = generate_users()
 
-    # TiBeAtDB results — loaded from bench_big.md (placeholder; update after running bench_big)
+    # TiBeAtDB results — updated after R32-R34 (2026-05-21)
     tbadb = {
-        "COUNT(*)":           2.29,
-        "SUM(amount)":        76.27,
-        "AVG(level)":         43.59,
-        "MIN+MAX":            115.52,
-        "5 aggs":             187.81,
-        "COUNT WHERE eq":     3118,
-        "SUM WHERE gt":       7341,
-        "COUNT WHERE AND":    8267,
-        "AVG WHERE lt":       4846,
-        "SUM WHERE neq":      8085,
-        "GB status COUNT":    8363,
-        "GB status SUM":      7964,
-        "GB 2col COUNT":      10997,
-        "GB 2col AVG":        19978,
-        "GB filter SUM":      12016,
-        "GB 3col COUNT":      52314,
+        "COUNT(*)":           2.80,
+        "SUM(amount)":        68.60,
+        "AVG(level)":         49.94,
+        "MIN+MAX":            147.37,
+        "5 aggs":             264.20,
+        "COUNT WHERE eq":     2904,
+        "SUM WHERE gt":       6238,
+        "COUNT WHERE AND":    6668,
+        "AVG WHERE lt":       4647,
+        "SUM WHERE neq":      8398,
+        "GB status COUNT":    3352,
+        "GB status SUM":      7001,
+        "GB 2col COUNT":      7673,
+        "GB 2col AVG":        20295,
+        "GB filter SUM":      8426,
+        "GB 3col COUNT":      41180,
         "GB 3col SUM":        98752,
         "GB cat COUNT":       8709,
         "GB cat SUM":         14231,
         "GB cat+status":      22156,
-        "HAVING cnt>2M":      8378,
+        "HAVING cnt>2M":      3480,
         "HAVING sum":         14275,
         "COUNT DISTINCT uid": 16994,
         "COUNT DISTINCT cat": 2.89,
-        "TOP10 DESC":         4064,
-        "TOP100 DESC":        4596,
-        "TOP10 ASC":          5197,
+        "TOP10 DESC":         3746,
+        "TOP100 DESC":        3885,
+        "TOP10 ASC":          3618,
         "TOP10 2key":         12063,
-        "TOP5 OFFSET":        4741,
-        "JOIN COUNT":         5.52,
-        "JOIN SUM":           207.93,
+        "TOP5 OFFSET":        4132,
+        "JOIN COUNT":         5.23,
+        "JOIN SUM":           88.30,
         "JOIN GB tier":       16233,
-        "JOIN filtered":      43276,
+        "JOIN filtered":      12328,
         "JOIN 2agg":          20121,
-        "WIN rank amt":       9833,
+        "WIN rank amt":       7050,
         "WIN rownum":         36184,
-        "WIN running sum":    187,
-        "WIN lag":            160,
+        "WIN running sum":    167,
+        "WIN lag":            142,
         "CARD uid<100":       3638,
-        "CARD lvl between":   4781,
+        "CARD lvl between":   4662,
         "CARD multi-or":      4886,
-        "APPROX_CD uid":      14582,
+        "APPROX_CD uid":      3643,
         "APPROX_PCT amt":     34391,
     }
 
