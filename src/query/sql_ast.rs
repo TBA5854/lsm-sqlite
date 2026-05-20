@@ -67,6 +67,12 @@ pub struct JoinClause {
 }
 
 #[derive(Debug, Clone)]
+pub struct OverClause {
+    pub partition_by: Vec<Expr>,
+    pub order_by: Vec<OrderByExpr>,
+}
+
+#[derive(Debug, Clone)]
 pub enum Expr {
     Column(String),
     QualifiedColumn(String, String),
@@ -86,6 +92,7 @@ pub enum Expr {
     Cast(Box<Expr>, DataType),
     Star,
     CountStar,
+    WindowFunc { name: String, args: Vec<Expr>, over: OverClause },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

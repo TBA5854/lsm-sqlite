@@ -138,7 +138,7 @@ pub fn needed_columns(sel: &BoundSelect) -> Vec<usize> {
             AggregateExpr::Max(c)|AggregateExpr::CountColumn(c)|
             AggregateExpr::ApproxCountDistinct(c)|AggregateExpr::ApproxPercentile(c,_)|
             AggregateExpr::Stddev(c)|AggregateExpr::Variance(c)|
-            AggregateExpr::StringAgg(c,_) => { cols.insert(*c); }
+            AggregateExpr::StringAgg(c,_)|AggregateExpr::CountDistinct(c) => { cols.insert(*c); }
             AggregateExpr::Count => {}
         }
     }

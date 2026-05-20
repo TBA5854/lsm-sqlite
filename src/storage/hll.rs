@@ -1,7 +1,7 @@
 use crate::errors::StorageError;
 use crate::types::Value;
+use ahash::AHasher;
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -26,13 +26,13 @@ impl Default for HllSketch {
 
 impl HllSketch {
     pub fn add_i64(&mut self, value: i64) {
-        let mut hasher = DefaultHasher::new();
-        value.hash(&mut hasher);
+        let mut hasher = AHasher::default();
+        hasher.write_i64(value);
         self.add_hash(hasher.finish());
     }
 
     pub fn add_value(&mut self, value: &Value) {
-        let mut hasher = DefaultHasher::new();
+        let mut hasher = AHasher::default();
         match value {
             Value::Int(n) => n.hash(&mut hasher),
             Value::Float(f) => f.to_bits().hash(&mut hasher),

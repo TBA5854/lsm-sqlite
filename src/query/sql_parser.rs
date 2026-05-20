@@ -776,12 +776,39 @@ impl SqlParser {
                         self.expect(&Token::RParen)?;
                         return Ok(Expr::CountStar);
                     }
+                    if upper == "COUNT" && self.peek() == &Token::Distinct {
+                        self.advance(); // consume DISTINCT
+                        let args = self.parse_expr_list()?;
+                        self.expect(&Token::RParen)?;
+                        return Ok(Expr::Function("COUNT_DISTINCT".to_string(), args));
+                    }
                     let args = if self.peek() == &Token::RParen {
                         vec![]
                     } else {
                         self.parse_expr_list()?
                     };
                     self.expect(&Token::RParen)?;
+                    // Check for OVER clause (window function)
+                    if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("OVER")) {
+                        self.advance(); // consume OVER
+                        self.expect(&Token::LParen)?;
+                        let partition_by = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("PARTITION")) {
+                            self.advance(); // consume PARTITION
+                            self.expect(&Token::By)?;
+                            self.parse_expr_list()?
+                        } else { vec![] };
+                        let order_by = if self.peek() == &Token::Order {
+                            self.advance(); // consume ORDER
+                            self.expect(&Token::By)?;
+                            self.parse_order_by_list()?
+                        } else { vec![] };
+                        self.expect(&Token::RParen)?;
+                        return Ok(Expr::WindowFunc {
+                            name,
+                            args,
+                            over: crate::query::sql_ast::OverClause { partition_by, order_by },
+                        });
+                    }
                     Ok(Expr::Function(name, args))
                 } else if self.peek() == &Token::Dot {
                     // Qualified column: table.column

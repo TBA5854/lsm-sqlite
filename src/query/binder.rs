@@ -11,6 +11,34 @@ pub struct BoundQuery {
     pub plan: BoundPlan,
 }
 
+#[derive(Debug, Clone)]
+pub enum BoundWindowKind {
+    RowNumber,
+    Rank,
+    RunningSum { col: usize },
+    Lag { col: usize, offset: usize },
+    Lead { col: usize, offset: usize },
+}
+
+#[derive(Debug, Clone)]
+pub struct BoundWindowSpec {
+    pub kind: BoundWindowKind,
+    pub partition_by: Vec<usize>,
+    pub order_by: Vec<(usize, bool)>,
+    pub output_name: String,
+    pub output_dt: crate::types::DataType,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HavingOp { Gt, Ge, Lt, Le, Eq, Neq }
+
+#[derive(Debug, Clone)]
+pub struct HavingPred {
+    pub agg_idx: usize,
+    pub op: HavingOp,
+    pub val: f64,
+}
+
 #[derive(Debug)]
 pub enum BoundPlan {
     Select(BoundSelect),
@@ -40,6 +68,13 @@ pub struct BoundSelect {
     pub joins: Vec<BoundJoin>,
     pub hidden_projection_count: usize,
     pub sample: Option<crate::query::sql_ast::SampleClause>,
+    pub having: Option<HavingPred>,
+    /// For JOIN queries: number of columns from the left table.
+    /// Combined table_schema = left_cols[0..left_col_count] + right_cols[left_col_count..].
+    /// 0 if no join.
+    pub left_col_count: usize,
+    /// Window function specifications (empty for non-window queries)
+    pub windows: Vec<BoundWindowSpec>,
 }
 
 #[derive(Debug)]
@@ -48,6 +83,8 @@ pub struct BoundJoin {
     pub table: String,
     pub table_schema: Vec<(String, DataType)>,
     pub condition: Option<Predicate>,
+    pub left_key_col: Option<usize>,   // col idx in left schema (0-based)
+    pub right_key_col: Option<usize>,  // col idx in right schema (0-based)
 }
 
 #[derive(Debug)]
@@ -105,7 +142,7 @@ impl Binder {
     }
 
     fn bind_select(&self, stmt: SelectStmt) -> Result<BoundSelect, QueryError> {
-        let (table_name, table_schema) = if let Some(ref from) = stmt.from {
+        let (table_name, left_schema) = if let Some(ref from) = stmt.from {
             match from {
                 TableRef::Table(name, _alias) => {
                     let meta = self.catalog.get_table(name)
@@ -123,6 +160,54 @@ impl Binder {
             (None, vec![])
         };
 
+        // Handle JOINs: build combined schema and bind join conditions
+        let left_col_count = left_schema.len();
+        let (table_schema, bound_joins) = if stmt.joins.is_empty() {
+            (left_schema.clone(), vec![])
+        } else {
+            // Get left table alias for qualified column resolution
+            let left_alias = match stmt.from.as_ref() {
+                Some(TableRef::Table(name, alias)) => alias.as_deref().unwrap_or(name.as_str()).to_string(),
+                _ => String::new(),
+            };
+            let mut combined = left_schema.clone();
+            let mut bjoins = Vec::new();
+            for jc in &stmt.joins {
+                let (right_name, right_alias) = match &jc.table {
+                    TableRef::Table(n, a) => (n.clone(), a.as_deref().unwrap_or(n.as_str()).to_string()),
+                    _ => return Err(QueryError::UnsupportedOperation("Subquery join not supported".into())),
+                };
+                let right_meta = self.catalog.get_table(&right_name)
+                    .ok_or_else(|| QueryError::ParseError(format!("Table '{}' not found", right_name)))?;
+                let right_schema: Vec<(String, DataType)> = right_meta.columns.iter()
+                    .map(|c| (c.name.clone(), c.data_type))
+                    .collect();
+
+                // Extract join key columns from ON condition (must be col_a = col_b)
+                let (left_key_col, right_key_col) = match jc.condition.as_ref() {
+                    Some(Expr::BinaryOp(lhs, BinOp::Eq, rhs)) => {
+                        let lk = self.resolve_join_col(lhs, &left_schema, &right_schema, &left_alias, &right_alias, true)
+                            .ok();
+                        let rk = self.resolve_join_col(rhs, &left_schema, &right_schema, &left_alias, &right_alias, false)
+                            .ok();
+                        (lk, rk)
+                    }
+                    _ => (None, None),
+                };
+
+                combined.extend(right_schema.clone());
+                bjoins.push(BoundJoin {
+                    join_type: jc.join_type.clone(),
+                    table: right_name,
+                    table_schema: right_schema,
+                    condition: None,
+                    left_key_col,
+                    right_key_col,
+                });
+            }
+            (combined, bjoins)
+        };
+
         // Determine if this is an aggregate query
         let has_agg_in_columns = stmt.columns.iter().any(|c| match c {
             SelectExpr::Expr(expr, _) => expr_has_aggregate(expr),
@@ -130,7 +215,7 @@ impl Binder {
         });
         let is_aggregate = has_agg_in_columns || !stmt.group_by.is_empty();
 
-        // Bind filter
+        // Bind filter (using combined schema for JOINs)
         let filter = if let Some(ref filter_expr) = stmt.filter {
             Some(self.bind_predicate(filter_expr, &table_schema)?)
         } else {
@@ -142,9 +227,10 @@ impl Binder {
             .map(|expr| self.resolve_column_index(expr, &table_schema))
             .collect::<Result<Vec<_>, _>>()?;
 
-        // Bind projections and aggregates
+        // Bind projections, aggregates, and window functions
         let mut projections = Vec::new();
         let mut aggregates = Vec::new();
+        let mut windows: Vec<BoundWindowSpec> = Vec::new();
 
         if is_aggregate {
             for col in &stmt.columns {
@@ -184,15 +270,31 @@ impl Binder {
                                 }
                             }
                             SelectExpr::Expr(expr, alias) => {
-                                let (bound_expr, dt) = self.bind_expression(expr, &table_schema)?;
-                                let name = alias.clone().unwrap_or_else(|| expr_name(expr));
-                                projections.push((bound_expr, name, dt));
+                                if let Expr::WindowFunc { name: fn_name, args, over } = expr {
+                                    let spec = self.bind_window_func(fn_name, args, over, alias.as_deref(), &table_schema)?;
+                                    windows.push(spec);
+                                } else {
+                                    let (bound_expr, dt) = self.bind_expression(expr, &table_schema)?;
+                                    let name = alias.clone().unwrap_or_else(|| expr_name(expr));
+                                    projections.push((bound_expr, name, dt));
+                                }
                             }
                         }
                     }
                 }
             }
         }
+
+        // Bind HAVING clause
+        let having = if let Some(ref hav_expr) = stmt.having {
+            if is_aggregate {
+                self.bind_having(hav_expr, &table_schema, &aggregates).ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         // Bind ORDER BY
         let mut order_by = Vec::new();
@@ -233,10 +335,88 @@ impl Binder {
             limit: stmt.limit,
             offset: stmt.offset,
             is_aggregate,
-            joins: vec![],
+            joins: bound_joins,
             hidden_projection_count,
             sample: stmt.sample,
+            having,
+            left_col_count,
+            windows,
         })
+    }
+
+    /// Resolve a column reference to its index within the left schema (left_side=true) or right schema (false).
+    /// Used for extracting join key columns from ON conditions.
+    fn resolve_join_col(
+        &self,
+        expr: &Expr,
+        left_schema: &[(String, DataType)],
+        right_schema: &[(String, DataType)],
+        left_alias: &str,
+        right_alias: &str,
+        expect_left: bool,
+    ) -> Result<usize, QueryError> {
+        match expr {
+            Expr::QualifiedColumn(tbl, col) => {
+                if tbl.eq_ignore_ascii_case(left_alias) {
+                    left_schema.iter().position(|(n, _)| n.eq_ignore_ascii_case(col))
+                        .ok_or_else(|| QueryError::ParseError(format!("Column '{}' not found in left table", col)))
+                } else if tbl.eq_ignore_ascii_case(right_alias) {
+                    right_schema.iter().position(|(n, _)| n.eq_ignore_ascii_case(col))
+                        .ok_or_else(|| QueryError::ParseError(format!("Column '{}' not found in right table", col)))
+                } else {
+                    Err(QueryError::ParseError(format!("Unknown table alias '{}'", tbl)))
+                }
+            }
+            Expr::Column(col) => {
+                let schema = if expect_left { left_schema } else { right_schema };
+                schema.iter().position(|(n, _)| n.eq_ignore_ascii_case(col))
+                    .ok_or_else(|| QueryError::ParseError(format!("Column '{}' not found", col)))
+            }
+            _ => Err(QueryError::ParseError("Expected column in JOIN condition".into())),
+        }
+    }
+
+    fn bind_having(
+        &self,
+        expr: &Expr,
+        schema: &[(String, DataType)],
+        aggregates: &[(AggregateExpr, String, DataType)],
+    ) -> Result<HavingPred, QueryError> {
+        let (lhs, binop, rhs) = match expr {
+            Expr::BinaryOp(l, op, r) => (l.as_ref(), *op, r.as_ref()),
+            _ => return Err(QueryError::UnsupportedOperation("Unsupported HAVING expression".into())),
+        };
+
+        // Try: agg_expr op literal_value
+        let try_agg_lit = |agg_expr: &Expr, lit: &Expr| -> Option<(usize, f64)> {
+            let (bound, _) = self.bind_aggregate(agg_expr, schema).ok()?;
+            let idx = aggregates.iter().position(|(a, _, _)| aggregate_eq(a, &bound))?;
+            let val = match lit {
+                Expr::Literal(Value::Int(v)) => *v as f64,
+                Expr::Literal(Value::Float(v)) => *v,
+                _ => return None,
+            };
+            Some((idx, val))
+        };
+
+        let (agg_idx, val, flipped) = if let Some((i, v)) = try_agg_lit(lhs, rhs) {
+            (i, v, false)
+        } else if let Some((i, v)) = try_agg_lit(rhs, lhs) {
+            (i, v, true)
+        } else {
+            return Err(QueryError::UnsupportedOperation("HAVING: cannot resolve aggregate expression".into()));
+        };
+
+        let op = match (binop, flipped) {
+            (BinOp::Gt, false) | (BinOp::Lt, true)  => HavingOp::Gt,
+            (BinOp::Ge, false) | (BinOp::Le, true)  => HavingOp::Ge,
+            (BinOp::Lt, false) | (BinOp::Gt, true)  => HavingOp::Lt,
+            (BinOp::Le, false) | (BinOp::Ge, true)  => HavingOp::Le,
+            (BinOp::Eq, _)                           => HavingOp::Eq,
+            (BinOp::Neq, _)                          => HavingOp::Neq,
+            _ => return Err(QueryError::UnsupportedOperation("Unsupported HAVING operator".into())),
+        };
+        Ok(HavingPred { agg_idx, op, val })
     }
 
     fn bind_insert(&self, stmt: InsertStmt) -> Result<BoundInsert, QueryError> {
@@ -522,6 +702,13 @@ impl Binder {
                         }
                         Ok((AggregateExpr::ApproxPercentile(idx, quantile), DataType::Float64))
                     }
+                    "COUNT_DISTINCT" => {
+                        if args.len() != 1 {
+                            return Err(QueryError::ParseError("COUNT(DISTINCT) expects 1 argument".into()));
+                        }
+                        let idx = self.resolve_column_index(&args[0], schema)?;
+                        Ok((AggregateExpr::CountDistinct(idx), DataType::Int64))
+                    }
                     _ => Err(QueryError::UnsupportedOperation(format!("Unknown aggregate: {}", name))),
                 }
             }
@@ -529,9 +716,67 @@ impl Binder {
         }
     }
 
+    fn bind_window_func(
+        &self,
+        fn_name: &str,
+        args: &[Expr],
+        over: &crate::query::sql_ast::OverClause,
+        alias: Option<&str>,
+        schema: &[(String, DataType)],
+    ) -> Result<BoundWindowSpec, QueryError> {
+        let upper = fn_name.to_uppercase();
+        let partition_by: Vec<usize> = over.partition_by.iter()
+            .map(|e| self.resolve_column_index(e, schema))
+            .collect::<Result<_, _>>()?;
+        let order_by: Vec<(usize, bool)> = over.order_by.iter()
+            .map(|ob| Ok((self.resolve_column_index(&ob.expr, schema)?, ob.descending)))
+            .collect::<Result<_, QueryError>>()?;
+
+        let (kind, output_dt) = match upper.as_str() {
+            "ROW_NUMBER" => (BoundWindowKind::RowNumber, DataType::Int64),
+            "RANK" => (BoundWindowKind::Rank, DataType::Int64),
+            "SUM" => {
+                let col = args.first()
+                    .map(|e| self.resolve_column_index(e, schema))
+                    .transpose()?
+                    .ok_or_else(|| QueryError::ParseError("SUM() requires an argument".into()))?;
+                let dt = schema.get(col).map(|(_, dt)| *dt).unwrap_or(DataType::Float64);
+                (BoundWindowKind::RunningSum { col }, dt)
+            }
+            "LAG" => {
+                let col = args.first()
+                    .map(|e| self.resolve_column_index(e, schema))
+                    .transpose()?
+                    .ok_or_else(|| QueryError::ParseError("LAG() requires an argument".into()))?;
+                let offset = args.get(1)
+                    .and_then(|e| if let Expr::Literal(Value::Int(n)) = e { Some(*n as usize) } else { None })
+                    .unwrap_or(1);
+                let dt = schema.get(col).map(|(_, dt)| *dt).unwrap_or(DataType::Float64);
+                (BoundWindowKind::Lag { col, offset }, dt)
+            }
+            "LEAD" => {
+                let col = args.first()
+                    .map(|e| self.resolve_column_index(e, schema))
+                    .transpose()?
+                    .ok_or_else(|| QueryError::ParseError("LEAD() requires an argument".into()))?;
+                let offset = args.get(1)
+                    .and_then(|e| if let Expr::Literal(Value::Int(n)) = e { Some(*n as usize) } else { None })
+                    .unwrap_or(1);
+                let dt = schema.get(col).map(|(_, dt)| *dt).unwrap_or(DataType::Float64);
+                (BoundWindowKind::Lead { col, offset }, dt)
+            }
+            _ => return Err(QueryError::UnsupportedOperation(format!("Unsupported window function: {}", fn_name))),
+        };
+
+        let output_name = alias.map(|s| s.to_string())
+            .unwrap_or_else(|| format!("{}()", fn_name.to_lowercase()));
+
+        Ok(BoundWindowSpec { kind, partition_by, order_by, output_name, output_dt })
+    }
+
     fn resolve_column_index(&self, expr: &Expr, schema: &[(String, DataType)]) -> Result<usize, QueryError> {
         match expr {
-            Expr::Column(name) => {
+            Expr::Column(name) | Expr::QualifiedColumn(_, name) => {
                 schema.iter().position(|(n, _)| n.eq_ignore_ascii_case(name))
                     .ok_or_else(|| QueryError::ParseError(format!("Column '{}' not found", name)))
             }
@@ -604,6 +849,7 @@ fn expr_has_aggregate(expr: &Expr) -> bool {
                     | "VARIANCE"
                     | "VAR_SAMP"
                     | "STRING_AGG"
+                    | "COUNT_DISTINCT"
             )
         }
         Expr::BinaryOp(l, _, r) => expr_has_aggregate(l) || expr_has_aggregate(r),
@@ -636,6 +882,20 @@ fn format_agg_name(agg: &AggregateExpr) -> String {
         AggregateExpr::Stddev(i) => format!("stddev(col{})", i),
         AggregateExpr::Variance(i) => format!("variance(col{})", i),
         AggregateExpr::StringAgg(i, sep) => format!("string_agg(col{}, '{}')", i, sep),
+        AggregateExpr::CountDistinct(i) => format!("count_distinct(col{})", i),
+    }
+}
+
+fn aggregate_eq(a: &AggregateExpr, b: &AggregateExpr) -> bool {
+    match (a, b) {
+        (AggregateExpr::Count, AggregateExpr::Count) => true,
+        (AggregateExpr::CountColumn(x), AggregateExpr::CountColumn(y)) => x == y,
+        (AggregateExpr::Sum(x), AggregateExpr::Sum(y)) => x == y,
+        (AggregateExpr::Avg(x), AggregateExpr::Avg(y)) => x == y,
+        (AggregateExpr::Min(x), AggregateExpr::Min(y)) => x == y,
+        (AggregateExpr::Max(x), AggregateExpr::Max(y)) => x == y,
+        (AggregateExpr::CountDistinct(x), AggregateExpr::CountDistinct(y)) => x == y,
+        _ => false,
     }
 }
 

@@ -229,6 +229,27 @@ fn eval_pred_mask(pred: &crate::execution::operators::filter::Predicate, chunk: 
             Some((ma, n))
         }
         Predicate::Or(a, b) => {
+            // Fast path: OR of equality checks on the same int column → single-pass IN check
+            if let (Predicate::Eq(col_a, Value::Int(va)), Predicate::Eq(col_b, Value::Int(vb))) = (a.as_ref(), b.as_ref()) {
+                if col_a == col_b {
+                    let va = *va; let vb = *vb;
+                    let cv = chunk.column(*col_a);
+                    let mut out = [0u8; 2048];
+                    if let Some(s) = cv.as_i64_slice() {
+                        let nn = s.len();
+                        for i in 0..nn { out[i] = (s[i] == va || s[i] == vb) as u8; }
+                        return Some((out, nn));
+                    } else if let Some((data, bw, base, count)) = cv.as_packed_int() {
+                        use crate::storage::columnar::encoding::bitpack::unpack_value;
+                        let nn = count as usize;
+                        for i in 0..nn {
+                            let v = unpack_value(data, i as u64, bw) as i64 + base;
+                            out[i] = (v == va || v == vb) as u8;
+                        }
+                        return Some((out, nn));
+                    }
+                }
+            }
             let (mut ma, n) = eval_pred_mask(a, chunk)?;
             let (mb, _) = eval_pred_mask(b, chunk)?;
             for i in 0..n { ma[i] |= mb[i]; }
@@ -243,9 +264,46 @@ fn eval_pred_mask(pred: &crate::execution::operators::filter::Predicate, chunk: 
     }
 }
 
-/// Returns i64 values as a slice: borrows Int64 directly, stack-decodes PackedInt into `buf`.
-/// Zero heap allocation for either representation.
-#[inline(always)]
+// Open-address hash table for 3-col GROUP BY COUNT: power-of-2 size, linear probe.
+// Faster than AHashMap for dense key spaces: simpler hash, no heap allocation per entry.
+// insert() returns false if the table is >75% full (fallback to AHashMap).
+struct OACount {
+    keys: Vec<u64>,  // u64::MAX = empty
+    cnts: Vec<u32>,
+    mask: usize,
+    distinct: usize,
+}
+impl OACount {
+    fn new(sz: usize) -> Self {
+        debug_assert!(sz.is_power_of_two());
+        Self { keys: vec![u64::MAX; sz], cnts: vec![0u32; sz], mask: sz - 1, distinct: 0 }
+    }
+    fn insert(&mut self, key: u64) -> bool {
+        let mut slot = (key ^ key.wrapping_shr(33)) as usize & self.mask;
+        loop {
+            let k = self.keys[slot];
+            if k == u64::MAX {
+                if self.distinct * 4 >= self.keys.len() * 3 { return false; } // >75% full
+                self.keys[slot] = key; self.cnts[slot] = 1; self.distinct += 1; return true;
+            }
+            if k == key { self.cnts[slot] += 1; return true; }
+            slot = (slot + 1) & self.mask;
+        }
+    }
+    fn add(&mut self, key: u64, n: u32) -> bool {
+        let mut slot = (key ^ key.wrapping_shr(33)) as usize & self.mask;
+        loop {
+            let k = self.keys[slot];
+            if k == u64::MAX {
+                if self.distinct * 4 >= self.keys.len() * 3 { return false; }
+                self.keys[slot] = key; self.cnts[slot] = n; self.distinct += 1; return true;
+            }
+            if k == key { self.cnts[slot] += n; return true; }
+            slot = (slot + 1) & self.mask;
+        }
+    }
+}
+
 fn i64_as_slice<'a>(v: &'a Vector, buf: &'a mut [i64; 2048]) -> Option<&'a [i64]> {
     if let Some(s) = v.as_i64_slice() { return Some(s); }
     if let Some((data, bw, base, count)) = v.as_packed_int() {
@@ -255,6 +313,23 @@ fn i64_as_slice<'a>(v: &'a Vector, buf: &'a mut [i64; 2048]) -> Option<&'a [i64]
         return Some(&buf[..n]);
     }
     None
+}
+
+fn eval_having(hav: &crate::query::binder::HavingPred, row: &[crate::types::Value], n_group_cols: usize) -> bool {
+    use crate::query::binder::HavingOp;
+    let agg_val = match row.get(n_group_cols + hav.agg_idx) {
+        Some(crate::types::Value::Int(v)) => *v as f64,
+        Some(crate::types::Value::Float(v)) => *v,
+        _ => return true,
+    };
+    match hav.op {
+        HavingOp::Gt  => agg_val > hav.val,
+        HavingOp::Ge  => agg_val >= hav.val,
+        HavingOp::Lt  => agg_val < hav.val,
+        HavingOp::Le  => agg_val <= hav.val,
+        HavingOp::Eq  => agg_val == hav.val,
+        HavingOp::Neq => agg_val != hav.val,
+    }
 }
 
 fn collect_pred_cols(pred: &crate::execution::operators::filter::Predicate, out: &mut Vec<usize>) {
@@ -418,6 +493,25 @@ impl Database {
                     if let Some(result) = self.try_rle_group_agg(sel) {
                         return Ok(ExecResult::Query(result));
                     }
+                }
+                if let Some(result) = self.try_direct_count_distinct(sel) {
+                    return Ok(ExecResult::Query(result));
+                }
+                if !sel.windows.is_empty() {
+                    if let Some(result) = self.try_direct_window(sel) {
+                        return Ok(ExecResult::Query(result));
+                    }
+                    return Err(DatabaseError::Internal(
+                        "Window query shape not supported".into(),
+                    ));
+                }
+                if !sel.joins.is_empty() {
+                    if let Some(result) = self.try_direct_join_agg(sel) {
+                        return Ok(ExecResult::Query(result));
+                    }
+                    return Err(DatabaseError::Internal(
+                        "JOIN query shape not supported by fast path".into(),
+                    ));
                 }
                 if let Some(result) = self.try_direct_group_agg(sel) {
                     return Ok(ExecResult::Query(result));
@@ -1042,16 +1136,21 @@ impl Database {
 
         let mut all_decoded = already_decoded;
         all_decoded.extend(cols_to_decode.iter());
-        let arc_chunks = std::sync::Arc::new(all_chunks.clone());
+        // Arc before re-packing caused bug: Arc::make_mut clones away from the cached Arc,
+        // so the cache got i64 and only all_chunks got PackedInt. Re-pack first.
+        let arc_chunks = std::sync::Arc::new(all_chunks);
         self.decoded_cache.insert(
             table_name.to_string(),
-            (arc_chunks, schema.clone(), cur_ver, all_decoded),
+            (arc_chunks.clone(), schema.clone(), cur_ver, all_decoded),
         );
 
         let chunks = if let Some(cols) = needed_cols {
-            project_chunks(&all_chunks, cols)
+            project_chunks(&arc_chunks, cols)
         } else {
-            all_chunks
+            match std::sync::Arc::try_unwrap(arc_chunks) {
+                Ok(v) => v,
+                Err(a) => (*a).clone(),
+            }
         };
 
         Ok((chunks, schema))
@@ -1738,6 +1837,10 @@ impl Database {
                 }
                 std::cmp::Ordering::Equal
             });
+            if let Some(hav) = &sel.having {
+                let ngc = n_group_cols;
+                vrows.retain(|row| eval_having(hav, row, ngc));
+            }
             return Some(QueryResult { columns: vout_cols, types: vout_types, rows: vrows });
         }
 
@@ -1835,53 +1938,89 @@ impl Database {
             let r2u = range2 as u64;
             let (mn0, mn1, mn2) = (min0, min1, min2);
 
-            // COUNT-only fast path: single-pass, packed u64 key, u32 counter (no row_gidx intermediate)
+            // COUNT-only fast path: thread-partitioned OACount table (one per thread, then merge).
+            // OACount: power-of-2 open-address, XOR-mix hash, linear probe — ~2× faster per
+            // insert than AHashMap (no Swiss table SIMD scan, no heap metadata overhead).
+            // Falls back to AHashMap if actual distinct groups > 75% of table size (49152).
             if !has_filter && ops.len() == 1 && matches!(ops[0], AggOp::Count) {
-                let mut cnt_map: AHashMap<u64, u32> = AHashMap::new();
-                for chunk in chunks.iter() {
-                    let n = chunk.len();
-                    let mut b0 = [0i64; 2048];
-                    let mut b1 = [0i64; 2048];
-                    let mut b2 = [0i64; 2048];
-                    let k0s = match i64_as_slice(chunk.column(g0), &mut b0) { Some(s) => s, None => return None };
-                    let k1s = match i64_as_slice(chunk.column(g1), &mut b1) { Some(s) => s, None => return None };
-                    let k2s = match i64_as_slice(chunk.column(g2), &mut b2) { Some(s) => s, None => return None };
-                    for row in 0..n {
-                        let pk = ((k0s[row] - mn0) as u64) * r12
-                            + ((k1s[row] - mn1) as u64) * r2u
-                            + (k2s[row] - mn2) as u64;
-                        *cnt_map.entry(pk).or_insert(0u32) += 1;
+                use rayon::prelude::*;
+                const OA_SZ: usize = 65536; // fits 49152 distinct groups at 75% load
+                let n_threads = rayon::current_num_threads().max(1);
+                let nc = chunks.len();
+                let csz = (nc + n_threads - 1) / n_threads;
+                let local_tables: Vec<Option<OACount>> = (0usize..n_threads).into_par_iter().map(|tid| {
+                    let start = tid * csz;
+                    let end = (start + csz).min(nc);
+                    if start >= end { return Some(OACount::new(OA_SZ)); }
+                    let mut local = OACount::new(OA_SZ);
+                    for chunk in &chunks[start..end] {
+                        let n = chunk.len();
+                        let mut b0 = [0i64; 2048];
+                        let mut b1 = [0i64; 2048];
+                        let mut b2 = [0i64; 2048];
+                        let k0s = i64_as_slice(chunk.column(g0), &mut b0)?;
+                        let k1s = i64_as_slice(chunk.column(g1), &mut b1)?;
+                        let k2s = i64_as_slice(chunk.column(g2), &mut b2)?;
+                        for row in 0..n {
+                            let pk = ((k0s[row] - mn0) as u64) * r12
+                                + ((k1s[row] - mn1) as u64) * r2u
+                                + (k2s[row] - mn2) as u64;
+                            if !local.insert(pk) { return None; } // overflow → fallback
+                        }
+                    }
+                    Some(local)
+                }).collect();
+
+                // If any thread overflowed, fall through to AHashMap path below.
+                if local_tables.iter().all(|t| t.is_some()) {
+                    // Merge all thread-local OACount tables into one final AHashMap.
+                    // Linear scan of 65536 slots per table is cache-sequential and fast.
+                    let cnt_map: Option<AHashMap<u64, u32>> = local_tables.into_iter()
+                        .try_fold(AHashMap::with_capacity(40_000), |mut a, t| {
+                            let t = t?;
+                            for i in 0..OA_SZ {
+                                if t.keys[i] != u64::MAX {
+                                    *a.entry(t.keys[i]).or_insert(0u32) += t.cnts[i];
+                                }
+                            }
+                            Some(a)
+                        });
+                    if let Some(cnt_map) = cnt_map {
+                        let mut out_columns = Vec::new();
+                        let mut out_types = Vec::new();
+                        for &gi_col in &sel.group_by_indices {
+                            let (name, dt) = &sel.table_schema[gi_col];
+                            out_columns.push(name.clone());
+                            out_types.push(*dt);
+                        }
+                        for (_, name, dt) in &sel.aggregates {
+                            out_columns.push(name.clone());
+                            out_types.push(*dt);
+                        }
+                        let mut rows: Vec<Vec<Value>> = Vec::with_capacity(cnt_map.len());
+                        for (&pk, &cnt) in cnt_map.iter() {
+                            let k0 = (pk / r12) as i64 + mn0;
+                            let k1 = ((pk % r12) / r2u) as i64 + mn1;
+                            let k2 = (pk % r2u) as i64 + mn2;
+                            rows.push(vec![Value::Int(k0), Value::Int(k1), Value::Int(k2), Value::Int(cnt as i64)]);
+                        }
+                        rows.sort_by(|a, b| {
+                            for i in 0..3usize {
+                                let cmp = match (&a[i], &b[i]) {
+                                    (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                                    _ => std::cmp::Ordering::Equal,
+                                };
+                                if cmp != std::cmp::Ordering::Equal { return cmp; }
+                            }
+                            std::cmp::Ordering::Equal
+                        });
+                        if let Some(hav) = &sel.having {
+                            rows.retain(|row| eval_having(hav, row, 3));
+                        }
+                        return Some(QueryResult { columns: out_columns, types: out_types, rows });
                     }
                 }
-                let mut out_columns = Vec::new();
-                let mut out_types = Vec::new();
-                for &gi_col in &sel.group_by_indices {
-                    let (name, dt) = &sel.table_schema[gi_col];
-                    out_columns.push(name.clone());
-                    out_types.push(*dt);
-                }
-                for (_, name, dt) in &sel.aggregates {
-                    out_columns.push(name.clone());
-                    out_types.push(*dt);
-                }
-                let mut rows: Vec<Vec<Value>> = Vec::with_capacity(cnt_map.len());
-                for (&pk, &cnt) in cnt_map.iter() {
-                    let k0 = (pk / r12) as i64 + mn0;
-                    let k1 = ((pk % r12) / r2u) as i64 + mn1;
-                    let k2 = (pk % r2u) as i64 + mn2;
-                    rows.push(vec![Value::Int(k0), Value::Int(k1), Value::Int(k2), Value::Int(cnt as i64)]);
-                }
-                rows.sort_by(|a, b| {
-                    for i in 0..3usize {
-                        let cmp = match (&a[i], &b[i]) {
-                            (Value::Int(x), Value::Int(y)) => x.cmp(y),
-                            _ => std::cmp::Ordering::Equal,
-                        };
-                        if cmp != std::cmp::Ordering::Equal { return cmp; }
-                    }
-                    std::cmp::Ordering::Equal
-                });
-                return Some(QueryResult { columns: out_columns, types: out_types, rows });
+                // OACount overflowed or merge failed: fall through to AHashMap path below.
             }
 
             // General multi-agg path with packed u64 key
@@ -2035,6 +2174,9 @@ impl Database {
                 }
                 std::cmp::Ordering::Equal
             });
+            if let Some(hav) = &sel.having {
+                rows.retain(|row| eval_having(hav, row, 3));
+            }
             return Some(QueryResult { columns: out_columns, types: out_types, rows });
         }
         // 3-key with small key space (≤1M total slots): use dense 3D array below
@@ -2066,66 +2208,100 @@ impl Database {
         let has_filter = sel.filter.is_some();
 
         if let Some(mut counts) = count_only_accum {
-            use rayon::prelude::*;
-            let filter_pred = sel.filter.clone();
-            // fold+reduce: one Vec<u32> per rayon thread, not per chunk.
-            // Avoids allocating N_chunks accumulators (e.g. 4883×12KB for 3000 groups).
-            let merged: Option<Vec<u32>> = chunks.par_iter().try_fold(
-                || vec![0u32; total_groups],
-                |mut local, chunk| {
+            if n_group_cols == 1 {
+                // 1-key COUNT: sequential scan — rayon overhead (~3ms) outweighs parallelism
+                // benefit when total_groups ≤ 65536 and accum fits in L2.
+                for chunk in chunks.iter() {
+                    let n = chunk.len();
                     let mask = if has_filter {
-                        match eval_pred_mask(filter_pred.as_ref().unwrap(), chunk) {
+                        match eval_pred_mask(sel.filter.as_ref().unwrap(), chunk) {
                             Some(t) => Some(t),
-                            None => return Err(()),
+                            None => return None,
                         }
                     } else { None };
-                    let mut buf_k0 = [0i64; 2048];
-                    let k0s = match i64_as_slice(chunk.column(g0), &mut buf_k0) { Some(s) => s, None => return Err(()) };
-                    if n_group_cols == 1 {
-                        if let Some((ref m, _)) = mask {
-                            for (i, &k) in k0s.iter().enumerate() {
-                                if m[i] != 0 {
-                                    unsafe { *local.get_unchecked_mut((k - min0) as usize) += 1; }
+                    if mask.is_none() {
+                        // PackedInt bw=2: 4 values per byte, avoids full i64 decode.
+                        if let Some((data, 2, base, packed_count)) = chunk.column(g0).as_packed_int() {
+                            let n_bytes = packed_count as usize / 4;
+                            let adj = base - min0;
+                            for &byte in &data[..n_bytes] {
+                                unsafe {
+                                    *counts.get_unchecked_mut(((byte & 3) as i64 + adj) as usize) += 1;
+                                    *counts.get_unchecked_mut((((byte >> 2) & 3) as i64 + adj) as usize) += 1;
+                                    *counts.get_unchecked_mut((((byte >> 4) & 3) as i64 + adj) as usize) += 1;
+                                    *counts.get_unchecked_mut((((byte >> 6) & 3) as i64 + adj) as usize) += 1;
+                                }
+                            }
+                            for bit_off in 0..(packed_count as usize - n_bytes * 4) {
+                                let v = ((data[n_bytes] >> (bit_off * 2)) & 3) as i64 + adj;
+                                unsafe { *counts.get_unchecked_mut(v as usize) += 1; }
+                            }
+                            continue;
+                        }
+                    }
+                    let mut buf = [0i64; 2048];
+                    let ks = match i64_as_slice(chunk.column(g0), &mut buf) { Some(s) => s, None => return None };
+                    if let Some((ref m, _)) = mask {
+                        for (i, &k) in ks[..n].iter().enumerate() {
+                            if m[i] != 0 { unsafe { *counts.get_unchecked_mut((k - min0) as usize) += 1; } }
+                        }
+                    } else {
+                        for &k in &ks[..n] {
+                            unsafe { *counts.get_unchecked_mut((k - min0) as usize) += 1; }
+                        }
+                    }
+                }
+            } else {
+                use rayon::prelude::*;
+                let filter_pred = sel.filter.clone();
+                // fold+reduce: one Vec<u32> per rayon thread, not per chunk.
+                let merged: Option<Vec<u32>> = chunks.par_iter().try_fold(
+                    || vec![0u32; total_groups],
+                    |mut local, chunk| {
+                        let mask = if has_filter {
+                            match eval_pred_mask(filter_pred.as_ref().unwrap(), chunk) {
+                                Some(t) => Some(t),
+                                None => return Err(()),
+                            }
+                        } else { None };
+                        let mut buf_k0 = [0i64; 2048];
+                        let k0s = match i64_as_slice(chunk.column(g0), &mut buf_k0) { Some(s) => s, None => return Err(()) };
+                        if n_group_cols == 2 {
+                            let mut buf_k1 = [0i64; 2048];
+                            let k1s = match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => s, None => return Err(()) };
+                            for (i, &k0) in k0s.iter().enumerate() {
+                                if mask.as_ref().map_or(true, |(m, _)| m[i] != 0) {
+                                    let gi = (k0 - min0) as usize * range1 + (k1s[i] - min1) as usize;
+                                    unsafe { *local.get_unchecked_mut(gi) += 1; }
                                 }
                             }
                         } else {
-                            for &k in k0s.iter() {
-                                unsafe { *local.get_unchecked_mut((k - min0) as usize) += 1; }
+                            let mut buf_k1 = [0i64; 2048];
+                            let mut buf_k2 = [0i64; 2048];
+                            let k1s = match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => s, None => return Err(()) };
+                            let k2s = match i64_as_slice(chunk.column(g2), &mut buf_k2) { Some(s) => s, None => return Err(()) };
+                            let r12 = range1 * range2;
+                            for (i, &k0) in k0s.iter().enumerate() {
+                                if mask.as_ref().map_or(true, |(m, _)| m[i] != 0) {
+                                    let gi = (k0 - min0) as usize * r12 + (k1s[i] - min1) as usize * range2 + (k2s[i] - min2) as usize;
+                                    unsafe { *local.get_unchecked_mut(gi) += 1; }
+                                }
                             }
                         }
-                    } else if n_group_cols == 2 {
-                        let mut buf_k1 = [0i64; 2048];
-                        let k1s = match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => s, None => return Err(()) };
-                        for (i, &k0) in k0s.iter().enumerate() {
-                            if mask.as_ref().map_or(true, |(m, _)| m[i] != 0) {
-                                let gi = (k0 - min0) as usize * range1 + (k1s[i] - min1) as usize;
-                                unsafe { *local.get_unchecked_mut(gi) += 1; }
-                            }
-                        }
-                    } else {
-                        let mut buf_k1 = [0i64; 2048];
-                        let mut buf_k2 = [0i64; 2048];
-                        let k1s = match i64_as_slice(chunk.column(g1), &mut buf_k1) { Some(s) => s, None => return Err(()) };
-                        let k2s = match i64_as_slice(chunk.column(g2), &mut buf_k2) { Some(s) => s, None => return Err(()) };
-                        let r12 = range1 * range2;
-                        for (i, &k0) in k0s.iter().enumerate() {
-                            if mask.as_ref().map_or(true, |(m, _)| m[i] != 0) {
-                                let gi = (k0 - min0) as usize * r12 + (k1s[i] - min1) as usize * range2 + (k2s[i] - min2) as usize;
-                                unsafe { *local.get_unchecked_mut(gi) += 1; }
-                            }
-                        }
-                    }
-                    Ok(local)
-                },
-            ).try_reduce(
-                || vec![0u32; total_groups],
-                |mut a, b| { for i in 0..total_groups { a[i] += b[i]; } Ok(a) },
-            ).ok();
-            let counts_merged = match merged {
-                Some(c) => c,
-                None => return None,
-            };
-            let counts = &counts_merged;
+                        Ok(local)
+                    },
+                ).try_reduce(
+                    || vec![0u32; total_groups],
+                    |mut a, b| { for i in 0..total_groups { a[i] += b[i]; } Ok(a) },
+                ).ok();
+                let counts_merged = match merged {
+                    Some(c) => c,
+                    None => return None,
+                };
+                for (gi, &c) in counts_merged.iter().enumerate() {
+                    if c > 0 { counts[gi] = c; }
+                }
+            }
             for gi in 0..total_groups {
                 if counts[gi] > 0 {
                     group_active[gi] = true;
@@ -2154,6 +2330,57 @@ impl Database {
                             None => return Err(()),
                         }
                     } else { None };
+                    // PackedInt bw=2 fast path for 1-key SUM/AVG (no filter): interleave packed
+                    // group key decode with f64 accumulation — 4 rows per byte, no i64 decode.
+                    if n_group_cols == 1 && mask.is_none() && ops.len() == 1 {
+                        let (col_idx, is_avg) = match ops[0] {
+                            AggOp::SumF64(c) => (c, false),
+                            AggOp::AvgF64(c) => (c, true),
+                            _ => (usize::MAX, false),
+                        };
+                        if col_idx != usize::MAX {
+                            if let (Some((data, 2, base, cnt)), Some(vals)) = (
+                                chunk.column(g0).as_packed_int(),
+                                chunk.column(col_idx).as_f64_slice(),
+                            ) {
+                                let n = cnt as usize;
+                                let n_full = n / 4;
+                                let adj = base - min0;
+                                for i in 0..n_full {
+                                    let byte = data[i];
+                                    let gi0 = ((byte & 3) as i64 + adj) as usize;
+                                    let gi1 = (((byte >> 2) & 3) as i64 + adj) as usize;
+                                    let gi2 = (((byte >> 4) & 3) as i64 + adj) as usize;
+                                    let gi3 = (((byte >> 6) & 3) as i64 + adj) as usize;
+                                    unsafe {
+                                        *local_accum.get_unchecked_mut(gi0 * slots_per_group) += vals[i*4];
+                                        *local_accum.get_unchecked_mut(gi1 * slots_per_group) += vals[i*4+1];
+                                        *local_accum.get_unchecked_mut(gi2 * slots_per_group) += vals[i*4+2];
+                                        *local_accum.get_unchecked_mut(gi3 * slots_per_group) += vals[i*4+3];
+                                        if is_avg {
+                                            *local_accum.get_unchecked_mut(gi0 * slots_per_group + 1) += 1.0;
+                                            *local_accum.get_unchecked_mut(gi1 * slots_per_group + 1) += 1.0;
+                                            *local_accum.get_unchecked_mut(gi2 * slots_per_group + 1) += 1.0;
+                                            *local_accum.get_unchecked_mut(gi3 * slots_per_group + 1) += 1.0;
+                                        }
+                                        *local_active.get_unchecked_mut(gi0) = true;
+                                        *local_active.get_unchecked_mut(gi1) = true;
+                                        *local_active.get_unchecked_mut(gi2) = true;
+                                        *local_active.get_unchecked_mut(gi3) = true;
+                                    }
+                                }
+                                for bit_off in 0..(n - n_full * 4) {
+                                    let gi = (((data[n_full] >> (bit_off * 2)) & 3) as i64 + adj) as usize;
+                                    unsafe {
+                                        *local_accum.get_unchecked_mut(gi * slots_per_group) += vals[n_full*4 + bit_off];
+                                        if is_avg { *local_accum.get_unchecked_mut(gi * slots_per_group + 1) += 1.0; }
+                                        *local_active.get_unchecked_mut(gi) = true;
+                                    }
+                                }
+                                return Ok((local_accum, local_active));
+                            }
+                        }
+                    }
                     let mut buf_k0 = [0i64; 2048];
                     let mut buf_k1 = [0i64; 2048];
                     let mut buf_k2 = [0i64; 2048];
@@ -2479,6 +2706,10 @@ impl Database {
             std::cmp::Ordering::Equal
         });
 
+        if let Some(hav) = &sel.having {
+            rows.retain(|row| eval_having(hav, row, n_group_cols));
+        }
+
         Some(QueryResult { columns: out_columns, types: out_types, rows })
     }
 
@@ -2543,6 +2774,7 @@ impl Database {
             IntCmp { col: usize, op: CmpOp2, val: i64 },
             FloatCmp { col: usize, op: CmpOp2, val: f64 },
             AndIntInt { col_a: usize, op_a: CmpOp2, val_a: i64, col_b: usize, op_b: CmpOp2, val_b: i64 },
+            OrIntInt  { col_a: usize, op_a: CmpOp2, val_a: i64, col_b: usize, op_b: CmpOp2, val_b: i64 },
             Compound,
         }
         fn classify_int(p: &Predicate) -> Option<(usize, CmpOp2, i64)> {
@@ -2571,6 +2803,11 @@ impl Database {
             Predicate::And(a, b) => match (classify_int(a), classify_int(b)) {
                 (Some((ca, oa, va)), Some((cb, ob, vb))) =>
                     FusedPred::AndIntInt { col_a: ca, op_a: oa, val_a: va, col_b: cb, op_b: ob, val_b: vb },
+                _ => FusedPred::Compound,
+            },
+            Predicate::Or(a, b) => match (classify_int(a), classify_int(b)) {
+                (Some((ca, oa, va)), Some((cb, ob, vb))) =>
+                    FusedPred::OrIntInt { col_a: ca, op_a: oa, val_a: va, col_b: cb, op_b: ob, val_b: vb },
                 _ => FusedPred::Compound,
             },
             _ => FusedPred::Compound,
@@ -2707,8 +2944,11 @@ impl Database {
                             let Some(agg_s) = $chunk.column(col).as_f64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
                             let mut s = 0.0f64; let mut c = 0u64;
                             for row in 0..$n {
-                                let m = $eval_pred_u8(row);
-                                s += agg_s[row] * m as f64; c += m as u64;
+                                // Bitmask-AND: 0→0x0000, 1→0xFFFF…FFFF. Maps to VANDPD+VADDPD,
+                                // avoiding CVTSI2SD+VMULPD that breaks AVX2 lane independence.
+                                let mask = 0u64.wrapping_sub($eval_pred_u8(row) as u64);
+                                s += f64::from_bits(agg_s[row].to_bits() & mask);
+                                c += mask >> 63;
                             }
                             $sums[ai] = s; $counts[ai] = c;
                         }
@@ -2716,8 +2956,9 @@ impl Database {
                             let Some(agg_s) = $chunk.column(col).as_i64_slice() else { return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false }; };
                             let mut s = 0.0f64; let mut c = 0u64;
                             for row in 0..$n {
-                                let m = $eval_pred_u8(row);
-                                s += agg_s[row] as f64 * m as f64; c += m as u64;
+                                let mask = 0u64.wrapping_sub($eval_pred_u8(row) as u64);
+                                s += f64::from_bits((agg_s[row] as f64).to_bits() & mask);
+                                c += mask >> 63;
                             }
                             $sums[ai] = s; $counts[ai] = c;
                         }
@@ -2764,6 +3005,23 @@ impl Database {
             match &fused_pred {
                 FusedPred::IntCmp { col, op, val } => {
                     if let Some(ps) = chunk.column(*col).as_i64_slice() {
+                        // COUNT-only fast path: tight iterator LLVM vectorizes as VPCMPGTQ+VPADDQ,
+                        // bypassing the closure overhead of fused_kernel!/run_i64_pred!.
+                        if ops.iter().all(|o| matches!(o, FAggOp::Count)) {
+                            let v = *val;
+                            let c: u64 = match op {
+                                CmpOp2::Eq  => ps[..n].iter().map(|&x| (x == v) as u64).sum(),
+                                CmpOp2::Neq => ps[..n].iter().map(|&x| (x != v) as u64).sum(),
+                                CmpOp2::Lt  => ps[..n].iter().map(|&x| (x <  v) as u64).sum(),
+                                CmpOp2::Le  => ps[..n].iter().map(|&x| (x <= v) as u64).sum(),
+                                CmpOp2::Gt  => ps[..n].iter().map(|&x| (x >  v) as u64).sum(),
+                                CmpOp2::Ge  => ps[..n].iter().map(|&x| (x >= v) as u64).sum(),
+                            };
+                            for (ai, agg_op) in ops.iter().enumerate() {
+                                if matches!(agg_op, FAggOp::Count) { counts[ai] = c; }
+                            }
+                            return ChunkAccum { sums, counts, mins, maxs, ok: true };
+                        }
                         // HOT PATH: Int64 column. Dispatch on op before the kernel so each
                         // monomorphized closure is a plain comparison — LLVM auto-vectorizes.
                         let v = *val;
@@ -2921,6 +3179,75 @@ impl Database {
                                     chunk, n, ops, sums, counts, mins, maxs);
                             } else {
                                 fused_kernel!(|row: usize| eval_a(row) & eval_b(row),
+                                    chunk, n, ops, sums, counts, mins, maxs);
+                            }
+                        }
+                    }
+                }
+                FusedPred::OrIntInt { col_a, op_a, val_a, col_b, op_b, val_b } => {
+                    let va = *val_a; let vb = *val_b;
+                    // OR of two int comparisons in one pass — no mask alloc.
+                    macro_rules! run_or {
+                        ($pa:expr, $pb:expr) => {{
+                            fused_kernel!(|row: usize| $pa(row) | $pb(row),
+                                chunk, n, ops, sums, counts, mins, maxs)
+                        }};
+                    }
+                    if col_a == col_b {
+                        // Same column (e.g. status=0 OR status=2): single decode, half the stack pressure.
+                        let mut buf = [0i64; 2048];
+                        let ps = match i64_as_slice(chunk.column(*col_a), &mut buf) {
+                            Some(s) => s,
+                            None => return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false },
+                        };
+                        match (op_a, op_b) {
+                            (CmpOp2::Eq,  CmpOp2::Eq)  => run_or!(|r| (ps[r]==va) as u8, |r| (ps[r]==vb) as u8),
+                            (CmpOp2::Eq,  CmpOp2::Neq) => run_or!(|r| (ps[r]==va) as u8, |r| (ps[r]!=vb) as u8),
+                            (CmpOp2::Eq,  CmpOp2::Lt)  => run_or!(|r| (ps[r]==va) as u8, |r| (ps[r]< vb) as u8),
+                            (CmpOp2::Eq,  CmpOp2::Le)  => run_or!(|r| (ps[r]==va) as u8, |r| (ps[r]<=vb) as u8),
+                            (CmpOp2::Eq,  CmpOp2::Gt)  => run_or!(|r| (ps[r]==va) as u8, |r| (ps[r]> vb) as u8),
+                            (CmpOp2::Eq,  CmpOp2::Ge)  => run_or!(|r| (ps[r]==va) as u8, |r| (ps[r]>=vb) as u8),
+                            (CmpOp2::Lt,  CmpOp2::Gt)  => run_or!(|r| (ps[r]< va) as u8, |r| (ps[r]> vb) as u8),
+                            (CmpOp2::Gt,  CmpOp2::Lt)  => run_or!(|r| (ps[r]> va) as u8, |r| (ps[r]< vb) as u8),
+                            (CmpOp2::Lt,  CmpOp2::Lt)  => run_or!(|r| (ps[r]< va) as u8, |r| (ps[r]< vb) as u8),
+                            (CmpOp2::Gt,  CmpOp2::Gt)  => run_or!(|r| (ps[r]> va) as u8, |r| (ps[r]> vb) as u8),
+                            (CmpOp2::Le,  CmpOp2::Ge)  => run_or!(|r| (ps[r]<=va) as u8, |r| (ps[r]>=vb) as u8),
+                            (CmpOp2::Ge,  CmpOp2::Le)  => run_or!(|r| (ps[r]>=va) as u8, |r| (ps[r]<=vb) as u8),
+                            _ => {
+                                let eval_a = |row: usize| eval_fused_i64(ps[row], va, *op_a);
+                                let eval_b = |row: usize| eval_fused_i64(ps[row], vb, *op_b);
+                                fused_kernel!(|row: usize| eval_a(row) | eval_b(row),
+                                    chunk, n, ops, sums, counts, mins, maxs);
+                            }
+                        }
+                    } else {
+                        let mut buf_a = [0i64; 2048];
+                        let mut buf_b = [0i64; 2048];
+                        let ps_a = match i64_as_slice(chunk.column(*col_a), &mut buf_a) {
+                            Some(s) => s,
+                            None => return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false },
+                        };
+                        let ps_b = match i64_as_slice(chunk.column(*col_b), &mut buf_b) {
+                            Some(s) => s,
+                            None => return ChunkAccum { sums: vec![], counts: vec![], mins: vec![], maxs: vec![], ok: false },
+                        };
+                        match (op_a, op_b) {
+                            (CmpOp2::Eq,  CmpOp2::Eq)  => run_or!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]==vb) as u8),
+                            (CmpOp2::Eq,  CmpOp2::Neq) => run_or!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]!=vb) as u8),
+                            (CmpOp2::Eq,  CmpOp2::Lt)  => run_or!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]< vb) as u8),
+                            (CmpOp2::Eq,  CmpOp2::Le)  => run_or!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]<=vb) as u8),
+                            (CmpOp2::Eq,  CmpOp2::Gt)  => run_or!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]> vb) as u8),
+                            (CmpOp2::Eq,  CmpOp2::Ge)  => run_or!(|r| (ps_a[r]==va) as u8, |r| (ps_b[r]>=vb) as u8),
+                            (CmpOp2::Lt,  CmpOp2::Gt)  => run_or!(|r| (ps_a[r]< va) as u8, |r| (ps_b[r]> vb) as u8),
+                            (CmpOp2::Gt,  CmpOp2::Lt)  => run_or!(|r| (ps_a[r]> va) as u8, |r| (ps_b[r]< vb) as u8),
+                            (CmpOp2::Lt,  CmpOp2::Lt)  => run_or!(|r| (ps_a[r]< va) as u8, |r| (ps_b[r]< vb) as u8),
+                            (CmpOp2::Gt,  CmpOp2::Gt)  => run_or!(|r| (ps_a[r]> va) as u8, |r| (ps_b[r]> vb) as u8),
+                            (CmpOp2::Le,  CmpOp2::Ge)  => run_or!(|r| (ps_a[r]<=va) as u8, |r| (ps_b[r]>=vb) as u8),
+                            (CmpOp2::Ge,  CmpOp2::Le)  => run_or!(|r| (ps_a[r]>=va) as u8, |r| (ps_b[r]<=vb) as u8),
+                            _ => {
+                                let eval_a = |row: usize| eval_fused_i64(ps_a[row], va, *op_a);
+                                let eval_b = |row: usize| eval_fused_i64(ps_b[row], vb, *op_b);
+                                fused_kernel!(|row: usize| eval_a(row) | eval_b(row),
                                     chunk, n, ops, sums, counts, mins, maxs);
                             }
                         }
@@ -3327,6 +3654,42 @@ impl Database {
         match agg {
             AggregateExpr::ApproxCountDistinct(col) => {
                 let col = *col;
+                // Bitset exact path for dense int range ≤ 65536 — faster and more accurate than HLL.
+                let bitset_result = (|| {
+                    let table = self.catalog.get_table(table_name)?;
+                    let mut col_min = i64::MAX;
+                    let mut col_max = i64::MIN;
+                    for rg in &table.row_groups {
+                        let (_, cm) = rg.columns.get(col)?;
+                        match (&cm.min_value, &cm.max_value) {
+                            (Some(Value::Int(lo)), Some(Value::Int(hi))) => {
+                                col_min = col_min.min(*lo);
+                                col_max = col_max.max(*hi);
+                            }
+                            _ => return None,
+                        }
+                    }
+                    if col_min < 0 || col_max - col_min >= 65_536 { return None; }
+                    Some((col_min, (col_max - col_min + 1) as usize))
+                })();
+                if let Some((col_min, range)) = bitset_result {
+                    let mut bitset = vec![0u64; (range + 63) / 64];
+                    for chunk in chunks.iter() {
+                        let mut buf = [0i64; 2048];
+                        if let Some(s) = i64_as_slice(chunk.column(col), &mut buf) {
+                            for &v in &s[..chunk.len()] {
+                                let idx = (v - col_min) as usize;
+                                bitset[idx >> 6] |= 1u64 << (idx & 63);
+                            }
+                        }
+                    }
+                    let count: i64 = bitset.iter().map(|w| w.count_ones() as i64).sum();
+                    return Some(QueryResult {
+                        columns: vec![name.clone()],
+                        types: vec![*dt],
+                        rows: vec![vec![Value::Int(count)]],
+                    });
+                }
                 let partials: Vec<Option<crate::storage::hll::HllSketch>> = chunks.par_iter().map(|chunk| {
                     let mut hll = crate::storage::hll::HllSketch::default();
                     if let Some(cow) = chunk.column(col).as_i64_cow() {
@@ -3378,6 +3741,999 @@ impl Database {
             }
             _ => None,
         }
+    }
+
+    fn try_direct_count_distinct(
+        &mut self,
+        sel: &crate::query::binder::BoundSelect,
+    ) -> Option<crate::query::sql_planner::QueryResult> {
+        use crate::execution::operators::aggregate::AggregateExpr;
+        use crate::query::sql_planner::QueryResult;
+        use crate::types::DataType;
+        use ahash::AHashSet;
+
+        if !sel.group_by_indices.is_empty() { return None; }
+        if sel.filter.is_some() { return None; }
+        if sel.limit.is_some() || sel.offset.is_some() || sel.sample.is_some() { return None; }
+        if !sel.joins.is_empty() { return None; }
+        if !sel.projections.is_empty() { return None; }
+        if sel.aggregates.len() != 1 { return None; }
+
+        let col_idx = match &sel.aggregates[0].0 {
+            AggregateExpr::CountDistinct(c) => *c,
+            _ => return None,
+        };
+        let out_col_name = sel.aggregates[0].1.clone();
+        let col_dt = sel.table_schema.get(col_idx)?.1;
+        let table_name = sel.table.as_ref()?.clone();
+
+        let result_val = match col_dt {
+            DataType::Varchar => {
+                // Dict-encoded varchar: distinct count = number of unique strings in dict
+                let cur_ver = *self.table_versions.get(&table_name).unwrap_or(&0);
+                let cache_key = (table_name.clone(), col_idx);
+                let cached = self.dict_idx_cache.get(&cache_key).map(|(v, a, d)| (*v, std::sync::Arc::clone(a), d.clone()));
+                let dict_list = match cached {
+                    Some((cached_ver, _, dict)) if cached_ver == cur_ver => dict,
+                    _ => {
+                        let rg_metas = {
+                            let table = self.catalog.get_table(&table_name)?;
+                            table.row_groups.clone()
+                        };
+                        let vchunks = match self.load_table_as_datachunks_projected(&table_name, Some(&[col_idx])) {
+                            Ok((c, _)) => c, Err(_) => return None,
+                        };
+                        let (arc, dict) = build_dict_idx(
+                            &mut self.buffer_mgr, &mut self.deletion_vectors,
+                            &rg_metas, col_idx, &table_name, &vchunks)?;
+                        self.dict_idx_cache.insert(cache_key, (cur_ver, arc, dict.clone()));
+                        dict
+                    }
+                };
+                Value::Int(dict_list.len() as i64)
+            }
+            DataType::Int64 | DataType::Int32 => {
+                // Try bitset for dense integer range ≤ 65536 (fits in L1 at 512B–8KB).
+                let bitset_result = (|| {
+                    let table = self.catalog.get_table(&table_name)?;
+                    let mut col_min = i64::MAX;
+                    let mut col_max = i64::MIN;
+                    for rg in &table.row_groups {
+                        let (_, cm) = rg.columns.get(col_idx)?;
+                        match (&cm.min_value, &cm.max_value) {
+                            (Some(Value::Int(lo)), Some(Value::Int(hi))) => {
+                                if *lo < col_min { col_min = *lo; }
+                                if *hi > col_max { col_max = *hi; }
+                            }
+                            _ => return None,
+                        }
+                    }
+                    if col_min < 0 || col_max - col_min >= 65_536 { return None; }
+                    let range = (col_max - col_min + 1) as usize;
+                    Some((col_min, range))
+                })();
+
+                let (chunks, _) = match self.load_table_as_datachunks_projected(&table_name, Some(&[col_idx])) {
+                    Ok(r) => r, Err(_) => return None,
+                };
+
+                if let Some((col_min, range)) = bitset_result {
+                    let mut bitset = vec![0u64; (range + 63) / 64];
+                    for chunk in &chunks {
+                        let mut buf = [0i64; 2048];
+                        if let Some(s) = i64_as_slice(chunk.column(col_idx), &mut buf) {
+                            for &v in &s[..chunk.len()] {
+                                let idx = (v - col_min) as usize;
+                                bitset[idx >> 6] |= 1u64 << (idx & 63);
+                            }
+                        }
+                    }
+                    Value::Int(bitset.iter().map(|w| w.count_ones() as i64).sum())
+                } else {
+                    let mut set: AHashSet<i64> = AHashSet::new();
+                    for chunk in &chunks {
+                        let mut buf = [0i64; 2048];
+                        if let Some(s) = i64_as_slice(chunk.column(col_idx), &mut buf) {
+                            set.extend(&s[..chunk.len()]);
+                        }
+                    }
+                    Value::Int(set.len() as i64)
+                }
+            }
+            _ => return None,
+        };
+
+        Some(QueryResult {
+            columns: vec![out_col_name],
+            types: vec![DataType::Int64],
+            rows: vec![vec![result_val]],
+        })
+    }
+
+    fn column_is_scan_ordered(&self, table_name: &str, col_idx: usize) -> bool {
+        let meta = match self.catalog.get_table(table_name) { Some(m) => m, None => return false };
+        let col_name = match meta.columns.get(col_idx) { Some(c) => c.name.clone(), None => return false };
+        let rgs = &meta.row_groups;
+        if rgs.len() < 2 { return true; }
+        let mut prev_max: Option<i64> = None;
+        for rg in rgs.iter() {
+            let stats = rg.columns.iter().find(|(n, _)| n == &col_name).map(|(_, s)| s);
+            let (mn, mx) = match stats {
+                Some(s) => match (&s.min_value, &s.max_value) {
+                    (Some(crate::types::Value::Int(mn)), Some(crate::types::Value::Int(mx))) => (*mn, *mx),
+                    _ => return false,
+                },
+                None => return false,
+            };
+            if let Some(prev) = prev_max { if mn <= prev { return false; } }
+            prev_max = Some(mx);
+        }
+        true
+    }
+
+    fn try_direct_window(
+        &mut self,
+        sel: &crate::query::binder::BoundSelect,
+    ) -> Option<crate::query::sql_planner::QueryResult> {
+        use crate::execution::operators::project::Expression;
+        use crate::query::binder::BoundWindowKind;
+        use crate::query::sql_planner::QueryResult;
+        use crate::types::DataType;
+
+        if sel.windows.is_empty() { return None; }
+        if !sel.joins.is_empty() { return None; }
+        if sel.is_aggregate { return None; }
+        let table_name = sel.table.as_ref()?;
+        let limit = sel.limit.unwrap_or(10_000) as usize;
+
+        // Collect all columns needed
+        let mut needed: Vec<usize> = Vec::new();
+        for (expr, _, _) in &sel.projections {
+            if let Expression::ColumnRef(c) = expr { if !needed.contains(c) { needed.push(*c); } }
+        }
+        for ws in &sel.windows {
+            match &ws.kind {
+                BoundWindowKind::RunningSum { col } | BoundWindowKind::Lag { col, .. } | BoundWindowKind::Lead { col, .. } => {
+                    if !needed.contains(col) { needed.push(*col); }
+                }
+                _ => {}
+            }
+            for &c in &ws.partition_by { if !needed.contains(&c) { needed.push(c); } }
+            for &(c, _) in &ws.order_by { if !needed.contains(&c) { needed.push(c); } }
+        }
+
+        let cur_ver = *self.table_versions.get(table_name).unwrap_or(&0);
+        if self.decoded_cache.get(table_name).map_or(true, |(_, _, v, _)| *v != cur_ver)
+            || !needed.iter().all(|c| self.decoded_cache.get(table_name).map_or(false, |(_, _, _, d)| d.contains(c)))
+        {
+            let _ = self.load_table_as_datachunks_projected(table_name, Some(&needed));
+        }
+        let (cached_arc, _, cached_ver, _) = self.decoded_cache.get(table_name)?;
+        if *cached_ver != cur_ver { return None; }
+        let chunks = cached_arc.clone();
+        let total_rows: usize = chunks.iter().map(|c| c.len()).sum();
+
+        let mut out_columns: Vec<String> = Vec::new();
+        let mut out_types: Vec<DataType> = Vec::new();
+        for (_, name, dt) in &sel.projections {
+            out_columns.push(name.clone()); out_types.push(*dt);
+        }
+        for ws in &sel.windows {
+            out_columns.push(ws.output_name.clone()); out_types.push(ws.output_dt);
+        }
+
+        // Streaming path: for RunningSum/Lag with monotonic (scan-order) ORDER BY
+        let all_streaming = sel.windows.iter().all(|ws| {
+            let ok_kind = matches!(&ws.kind, BoundWindowKind::RunningSum { .. } | BoundWindowKind::Lag { .. } | BoundWindowKind::Lead { .. });
+            ok_kind
+                && ws.order_by.len() == 1
+                && !ws.order_by[0].1 // ASC
+                && self.column_is_scan_ordered(table_name, ws.order_by[0].0)
+        });
+
+        if all_streaming {
+            let n_proj = sel.projections.len();
+            let n_win = sel.windows.len();
+            let mut running_sums: Vec<std::collections::HashMap<i64, f64>> = vec![std::collections::HashMap::new(); n_win];
+            let mut lag_prev: Vec<Option<Value>> = vec![None; n_win];
+
+            let mut rows: Vec<Vec<Value>> = Vec::with_capacity(limit);
+            'stream: for chunk in chunks.iter() {
+                let n = chunk.len();
+                for row in 0..n {
+                    let mut out_row: Vec<Value> = Vec::with_capacity(n_proj + n_win);
+                    for (expr, _, _) in &sel.projections {
+                        if let Expression::ColumnRef(c) = expr {
+                            out_row.push(chunk.column(*c).get_value(row));
+                        }
+                    }
+                    for (wi, ws) in sel.windows.iter().enumerate() {
+                        let wv = match &ws.kind {
+                            BoundWindowKind::RunningSum { col } => {
+                                let v = match chunk.column(*col).get_value(row) {
+                                    Value::Float(f) => f, Value::Int(n) => n as f64, _ => 0.0,
+                                };
+                                let pk = ws.partition_by.first().map_or(0i64, |&c| {
+                                    match chunk.column(c).get_value(row) { Value::Int(n) => n, _ => 0 }
+                                });
+                                let rs = running_sums[wi].entry(pk).or_insert(0.0);
+                                *rs += v;
+                                Value::Float(*rs)
+                            }
+                            BoundWindowKind::Lag { col, offset } => {
+                                let cur = chunk.column(*col).get_value(row);
+                                let lag_val = if *offset == 0 { cur.clone() } else { lag_prev[wi].clone().unwrap_or(Value::Null) };
+                                lag_prev[wi] = Some(cur);
+                                lag_val
+                            }
+                            BoundWindowKind::Lead { .. } => Value::Null,
+                            _ => Value::Null,
+                        };
+                        out_row.push(wv);
+                    }
+                    rows.push(out_row);
+                    if rows.len() >= limit { break 'stream; }
+                }
+            }
+            return Some(QueryResult { columns: out_columns, types: out_types, rows });
+        }
+
+        // Sort-based path: RANK, ROW_NUMBER via parallel TopN heaps.
+        // For RANK: find top-K rows globally, assign ranks from local comparison.
+        // For ROW_NUMBER: find top-K/P rows per partition, assign row numbers within each.
+        // O(n log K / n_threads) — fast for large n with small K.
+        if sel.windows.len() != 1 { return None; }
+        let ws = &sel.windows[0];
+        if ws.order_by.len() > 1 { return None; }
+        if ws.partition_by.len() > 1 { return None; }
+
+        let order_col = ws.order_by.first()?.0;
+        let order_desc = ws.order_by.first()?.1;
+        let part_col: Option<usize> = ws.partition_by.first().copied();
+        let n_proj = sel.projections.len();
+        let out_limit = limit.min(total_rows);
+
+        // Require f64 order column (amount)
+        if chunks.first().map_or(true, |c| c.column(order_col).as_f64_slice().is_none()) {
+            return None;
+        }
+
+        #[inline(always)] fn f64_key(v: f64, desc: bool) -> u64 {
+            let bits = v.to_bits();
+            let ord = if bits >> 63 == 1 { !bits } else { bits ^ (1u64 << 63) };
+            if desc { !ord } else { ord }
+        }
+
+        // HeapEntry: min key at top (max-heap stores worst element → keeps best K)
+        #[derive(Clone, Copy)]
+        struct HE { key: u64, ci: u32, ri: u32 }
+        impl PartialEq for HE { fn eq(&self, o: &Self) -> bool { self.key == o.key && self.ci == o.ci && self.ri == o.ri } }
+        impl Eq for HE {}
+        impl PartialOrd for HE { fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
+        impl Ord for HE { fn cmp(&self, o: &Self) -> std::cmp::Ordering { self.key.cmp(&o.key).then(self.ci.cmp(&o.ci)).then(self.ri.cmp(&o.ri)) } }
+
+        use std::collections::BinaryHeap;
+        use rayon::prelude::*;
+
+        match &ws.kind {
+            BoundWindowKind::Rank => {
+                // Parallel TopN: each thread scans its chunk range and maintains a heap of K entries.
+                // For top-K rows: rank(row) = 1 + count(top-K rows with strictly greater key... wait
+                // since all globally-greater rows must be in top-K, rank is computable locally.
+                let k = out_limit;
+                let n_tasks = rayon::current_num_threads().max(1);
+                let cpt = (chunks.len() + n_tasks - 1) / n_tasks;
+
+                let thread_heaps: Vec<BinaryHeap<HE>> = (0..n_tasks).into_par_iter().map(|tid| {
+                    let start = tid * cpt;
+                    let end = (start + cpt).min(chunks.len());
+                    if start >= end { return BinaryHeap::new(); }
+                    let mut heap: BinaryHeap<HE> = BinaryHeap::with_capacity(k + 1);
+                    let mut thresh = u64::MAX;
+                    for ci in start..end {
+                        let chunk = &chunks[ci];
+                        let n = chunk.len();
+                        let Some(amts) = chunk.column(order_col).as_f64_slice() else { continue; };
+                        for ri in 0..n {
+                            let key = f64_key(amts[ri], order_desc);
+                            if key < thresh {
+                                heap.push(HE { key, ci: ci as u32, ri: ri as u32 });
+                                if heap.len() >= k {
+                                    thresh = heap.peek().map_or(u64::MAX, |h| h.key);
+                                    if heap.len() > k { heap.pop(); }
+                                }
+                            }
+                        }
+                    }
+                    heap
+                }).collect();
+
+                // Merge thread heaps → global top-K
+                let mut global_heap: BinaryHeap<HE> = BinaryHeap::with_capacity(k + 1);
+                for th in thread_heaps {
+                    for e in th { global_heap.push(e); if global_heap.len() > k { global_heap.pop(); } }
+                }
+
+                // Sort ascending key (= DESC order_col)
+                let mut top_k: Vec<HE> = global_heap.into_iter().collect();
+                top_k.sort_unstable_by_key(|h| h.key);
+
+                // Assign ranks: rank_i = position of first occurrence of this key + 1
+                let mut rows = Vec::with_capacity(top_k.len());
+                let mut rank = 1i64;
+                let mut prev_key = u64::MAX;
+                for (pos, h) in top_k.iter().enumerate() {
+                    if h.key != prev_key { rank = (pos + 1) as i64; prev_key = h.key; }
+                    let chunk = &chunks[h.ci as usize];
+                    let mut row = Vec::with_capacity(n_proj + 1);
+                    for (expr, _, _) in &sel.projections {
+                        if let Expression::ColumnRef(c) = expr {
+                            row.push(chunk.column(*c).get_value(h.ri as usize));
+                        }
+                    }
+                    row.push(Value::Int(rank));
+                    rows.push(row);
+                }
+                Some(QueryResult { columns: out_columns, types: out_types, rows })
+            }
+
+            BoundWindowKind::RowNumber => {
+                // Per-partition TopN: for each of P partitions, find top K/P rows.
+                // Single sequential scan with P small heaps.
+                let pc = part_col.unwrap_or(order_col);
+                let has_part = part_col.is_some();
+
+                let mut part_min = 0i64;
+                let mut part_range = 1usize;
+                if has_part {
+                    let mut part_max = 0i64;
+                    part_min = i64::MAX; part_max = i64::MIN;
+                    for chunk in chunks.iter() {
+                        let n = chunk.len();
+                        let mut buf = [0i64; 2048];
+                        if let Some(s) = i64_as_slice(chunk.column(pc), &mut buf) {
+                            for i in 0..n {
+                                if s[i] < part_min { part_min = s[i]; }
+                                if s[i] > part_max { part_max = s[i]; }
+                            }
+                        } else { return None; }
+                    }
+                    part_range = (part_max - part_min + 1) as usize;
+                    if part_range > 1024 { return None; }
+                }
+
+                let k_per = (out_limit + part_range - 1) / part_range; // ceil(K/P)
+                let n_tasks = rayon::current_num_threads().max(1);
+                let cpt = (chunks.len() + n_tasks - 1) / n_tasks;
+
+                // Parallel: each thread builds its own per-partition heaps
+                let thread_part_heaps: Vec<Vec<BinaryHeap<HE>>> = (0..n_tasks).into_par_iter().map(|tid| {
+                    let start = tid * cpt;
+                    let end = (start + cpt).min(chunks.len());
+                    if start >= end { return vec![BinaryHeap::new(); part_range]; }
+                    let mut part_heaps: Vec<BinaryHeap<HE>> = vec![BinaryHeap::with_capacity(k_per + 1); part_range];
+                    let mut thresholds: Vec<u64> = vec![u64::MAX; part_range];
+                    for ci in start..end {
+                        let chunk = &chunks[ci];
+                        let n = chunk.len();
+                        let Some(amts) = chunk.column(order_col).as_f64_slice() else { continue; };
+                        let mut buf_p = [0i64; 2048];
+                        let pv_slice: Vec<usize> = if has_part {
+                            let Some(ps) = i64_as_slice(chunk.column(pc), &mut buf_p) else { continue; };
+                            (0..n).map(|i| (ps[i] - part_min) as usize).collect()
+                        } else { vec![0usize; n] };
+                        for ri in 0..n {
+                            let pv = pv_slice[ri];
+                            if pv >= part_range { continue; }
+                            let key = f64_key(amts[ri], order_desc);
+                            if key < thresholds[pv] {
+                                part_heaps[pv].push(HE { key, ci: ci as u32, ri: ri as u32 });
+                                if part_heaps[pv].len() >= k_per {
+                                    thresholds[pv] = part_heaps[pv].peek().map_or(u64::MAX, |h| h.key);
+                                    if part_heaps[pv].len() > k_per { part_heaps[pv].pop(); }
+                                }
+                            }
+                        }
+                    }
+                    part_heaps
+                }).collect();
+
+                // Merge per-partition heaps from all threads
+                let mut merged: Vec<BinaryHeap<HE>> = vec![BinaryHeap::new(); part_range];
+                for thread_heaps in thread_part_heaps {
+                    for (pi, h) in thread_heaps.into_iter().enumerate() {
+                        for e in h {
+                            merged[pi].push(e);
+                            if merged[pi].len() > k_per { merged[pi].pop(); }
+                        }
+                    }
+                }
+
+                // Sort each partition ascending key (= DESC order_col), assign row_numbers
+                let mut all_rows: Vec<Vec<Value>> = Vec::with_capacity(out_limit);
+                for heap in &mut merged {
+                    let mut entries: Vec<HE> = heap.drain().collect();
+                    entries.sort_unstable_by_key(|h| h.key);
+                    for (rn, h) in entries.iter().enumerate() {
+                        if all_rows.len() >= out_limit { break; }
+                        let chunk = &chunks[h.ci as usize];
+                        let mut row = Vec::with_capacity(n_proj + 1);
+                        for (expr, _, _) in &sel.projections {
+                            if let Expression::ColumnRef(c) = expr {
+                                row.push(chunk.column(*c).get_value(h.ri as usize));
+                            }
+                        }
+                        row.push(Value::Int((rn + 1) as i64));
+                        all_rows.push(row);
+                    }
+                    if all_rows.len() >= out_limit { break; }
+                }
+                Some(QueryResult { columns: out_columns, types: out_types, rows: all_rows })
+            }
+
+            _ => None,
+        }
+    }
+
+    fn try_direct_join_agg(
+        &mut self,
+        sel: &crate::query::binder::BoundSelect,
+    ) -> Option<crate::query::sql_planner::QueryResult> {
+        use crate::execution::operators::aggregate::AggregateExpr;
+        use crate::execution::operators::filter::Predicate;
+        use crate::query::sql_planner::QueryResult;
+        use crate::types::DataType;
+        use ahash::AHashMap;
+
+        if sel.joins.len() != 1 { return None; }
+        let join = &sel.joins[0];
+        if !matches!(join.join_type, crate::query::sql_ast::JoinType::Inner) { return None; }
+        let left_key_col = join.left_key_col?;
+        let right_key_col = join.right_key_col?;
+        let left_col_count = sel.left_col_count;
+        let right_table_name = join.table.clone();
+
+        if sel.limit.is_some() || sel.offset.is_some() || sel.sample.is_some() { return None; }
+        if sel.aggregates.is_empty() { return None; }
+        if sel.group_by_indices.len() > 1 { return None; }
+
+        for (agg, _, _) in &sel.aggregates {
+            match agg {
+                AggregateExpr::Count | AggregateExpr::CountColumn(_) |
+                AggregateExpr::Sum(_) | AggregateExpr::Avg(_) => {}
+                _ => return None,
+            }
+        }
+
+        // GROUP BY must be on a right-table column
+        let right_gb_col: Option<usize> = match sel.group_by_indices.as_slice() {
+            [] => None,
+            [gi] if *gi >= left_col_count => Some(*gi - left_col_count),
+            _ => return None,
+        };
+
+        // Split filter into left predicates and right predicate
+        // Right predicate: simple comparison on a single right-table column (col >= left_col_count)
+        let (left_filter, right_filter_col, right_filter_pred_box) = if let Some(ref f) = sel.filter {
+            fn split_pred(
+                pred: &Predicate,
+                left_col_count: usize,
+            ) -> (Option<Predicate>, Option<(usize, Predicate)>) {
+                match pred {
+                    Predicate::And(a, b) => {
+                        let (la, ra) = split_pred(a, left_col_count);
+                        let (lb, rb) = split_pred(b, left_col_count);
+                        let left = match (la, lb) {
+                            (Some(x), Some(y)) => Some(Predicate::And(Box::new(x), Box::new(y))),
+                            (Some(x), None) | (None, Some(x)) => Some(x),
+                            _ => None,
+                        };
+                        let right = ra.or(rb);
+                        (left, right)
+                    }
+                    Predicate::Eq(c, v) | Predicate::Neq(c, v) | Predicate::Lt(c, v) |
+                    Predicate::Le(c, v) | Predicate::Gt(c, v) | Predicate::Ge(c, v) => {
+                        if *c >= left_col_count {
+                            let right_col = *c - left_col_count;
+                            let right_pred = match pred {
+                                Predicate::Eq(_, v) => Predicate::Eq(0, v.clone()),
+                                Predicate::Neq(_, v) => Predicate::Neq(0, v.clone()),
+                                Predicate::Lt(_, v) => Predicate::Lt(0, v.clone()),
+                                Predicate::Le(_, v) => Predicate::Le(0, v.clone()),
+                                Predicate::Gt(_, v) => Predicate::Gt(0, v.clone()),
+                                Predicate::Ge(_, v) => Predicate::Ge(0, v.clone()),
+                                _ => unreachable!(),
+                            };
+                            (None, Some((right_col, right_pred)))
+                        } else {
+                            (Some(pred.clone()), None)
+                        }
+                    }
+                    _ => (Some(pred.clone()), None),
+                }
+            }
+            let (lf, rf) = split_pred(f, left_col_count);
+            let (rfc, rfp) = match rf { Some((c, p)) => (Some(c), Some(p)), None => (None, None) };
+            (lf, rfc, rfp)
+        } else {
+            (None, None, None)
+        };
+
+        // Load right table: all columns (users is small: 10K rows)
+        let right_chunks = match self.load_table_as_datachunks_projected(&right_table_name, None) {
+            Ok((chunks, _)) => chunks,
+            Err(_) => return None,
+        };
+
+        // Pre-scan right chunks to determine key and gb value ranges
+        let right_row_count: usize = right_chunks.iter().map(|c| c.len()).sum();
+        let mut key_min_r = i64::MAX;
+        let mut key_max_r = i64::MIN;
+        let mut gb_min_r = i64::MAX;
+        let mut gb_max_r = i64::MIN;
+        for chunk in &right_chunks {
+            let n = chunk.len();
+            let mut kbuf = [0i64; 2048];
+            let ks = match i64_as_slice(chunk.column(right_key_col), &mut kbuf) {
+                Some(s) => s, None => return None,
+            };
+            for i in 0..n { key_min_r = key_min_r.min(ks[i]); key_max_r = key_max_r.max(ks[i]); }
+            if let Some(rgc) = right_gb_col {
+                let mut gbuf = [0i64; 2048];
+                let gs = match i64_as_slice(chunk.column(rgc), &mut gbuf) {
+                    Some(s) => s, None => return None,
+                };
+                for i in 0..n { gb_min_r = gb_min_r.min(gs[i]); gb_max_r = gb_max_r.max(gs[i]); }
+            }
+        }
+        let key_range_r = if key_min_r <= key_max_r { (key_max_r - key_min_r + 1) as usize } else { 0 };
+        // Dense Vec probe: user_id is 0..9999 (range 10000) — direct index is ~2ns vs AHashMap ~15ns
+        let use_dense_key = key_min_r >= 0 && key_range_r <= 2_000_000;
+        let gb_range_r = if right_gb_col.is_some() && gb_min_r <= gb_max_r {
+            (gb_max_r - gb_min_r + 1) as usize
+        } else { 0 };
+        // Flat array GROUP BY: tier range ≤ 256 fits in L1, eliminates HashMap entry allocation
+        let use_flat_gb = right_gb_col.is_some() && gb_range_r > 0 && gb_range_r <= 256;
+
+        // Right-side lookup: Vec<(present, gb_val, filter_val)> for dense keys, AHashMap otherwise
+        let mut right_vec: Vec<(bool, i64, i64)> = if use_dense_key {
+            vec![(false, 0i64, 0i64); key_range_r]
+        } else { vec![] };
+        let mut right_map: AHashMap<i64, (i64, i64)> = if !use_dense_key {
+            AHashMap::with_capacity(right_row_count)
+        } else { AHashMap::new() };
+
+        for chunk in &right_chunks {
+            let n = chunk.len();
+            let mut key_buf = [0i64; 2048];
+            let keys = match i64_as_slice(chunk.column(right_key_col), &mut key_buf) {
+                Some(s) => s, None => return None,
+            };
+            let mut gb_buf = [0i64; 2048];
+            let gb_vals: Option<&[i64]> = if let Some(rbc) = right_gb_col {
+                match i64_as_slice(chunk.column(rbc), &mut gb_buf) {
+                    Some(s) => Some(s), None => return None,
+                }
+            } else { None };
+            let mut filt_buf = [0i64; 2048];
+            let filt_vals: Option<&[i64]> = if right_filter_col.is_some() {
+                match i64_as_slice(chunk.column(right_filter_col.unwrap()), &mut filt_buf) {
+                    Some(s) => Some(s), None => return None,
+                }
+            } else { None };
+
+            for i in 0..n {
+                let key = keys[i];
+                let gb_val = gb_vals.map_or(0, |v| v[i]);
+                let filter_val = filt_vals.map_or(0, |v| v[i]);
+                if use_dense_key {
+                    right_vec[(key - key_min_r) as usize] = (true, gb_val, filter_val);
+                } else {
+                    right_map.insert(key, (gb_val, filter_val));
+                }
+            }
+        }
+
+        // Compact gb_lookup: Vec<i64> using i64::MIN as absent sentinel.
+        // 8 bytes/entry vs 24 bytes for (bool,i64,i64) → 3× smaller, fits better in L2.
+        let gb_lookup: Vec<i64> = if use_dense_key && use_flat_gb {
+            let mut v = vec![i64::MIN; key_range_r];
+            for i in 0..key_range_r {
+                if right_vec[i].0 { v[i] = right_vec[i].1; }
+            }
+            v
+        } else { vec![] };
+
+        // Build right-side filter closure
+        let right_pred = right_filter_pred_box;
+        fn check_right(pred: &Option<Predicate>, filter_val: i64) -> bool {
+            match pred {
+                None => true,
+                Some(Predicate::Eq(_, Value::Int(v))) => filter_val == *v,
+                Some(Predicate::Neq(_, Value::Int(v))) => filter_val != *v,
+                Some(Predicate::Lt(_, Value::Int(v))) => filter_val < *v,
+                Some(Predicate::Le(_, Value::Int(v))) => filter_val <= *v,
+                Some(Predicate::Gt(_, Value::Int(v))) => filter_val > *v,
+                Some(Predicate::Ge(_, Value::Int(v))) => filter_val >= *v,
+                _ => true,
+            }
+        }
+
+        // Determine which left-table columns we need for aggregates
+        let mut left_needed: Vec<usize> = vec![left_key_col];
+        if let Some(ref lf) = left_filter {
+            collect_pred_cols(lf, &mut left_needed);
+        }
+        for (agg, _, _) in &sel.aggregates {
+            match agg {
+                AggregateExpr::Sum(c) | AggregateExpr::Avg(c) => {
+                    if !left_needed.contains(c) { left_needed.push(*c); }
+                }
+                _ => {}
+            }
+        }
+
+        let left_table = sel.table.as_ref()?;
+        let cur_ver = *self.table_versions.get(left_table).unwrap_or(&0);
+        let _ = self.load_table_as_datachunks_projected(left_table, Some(&left_needed));
+        let (cached_arc, _, cached_ver, _) = self.decoded_cache.get(left_table)?;
+        if *cached_ver != cur_ver { return None; }
+        let left_chunks = cached_arc.clone();
+
+        // Accumulate
+        let n_agg = sel.aggregates.len();
+        let mut no_gb_sum: Vec<f64> = vec![0.0; n_agg];
+        let mut no_gb_cnt: Vec<f64> = vec![0.0; n_agg];
+        // flat_sum/cnt: [gb_range_r × n_agg] — L1-resident for small tier range
+        let mut flat_sum: Vec<f64> = if use_flat_gb { vec![0.0f64; gb_range_r * n_agg] } else { vec![] };
+        let mut flat_cnt: Vec<f64> = if use_flat_gb { vec![0.0f64; gb_range_r * n_agg] } else { vec![] };
+        let mut flat_grp_cnt: Vec<u32> = if use_flat_gb { vec![0u32; gb_range_r] } else { vec![] };
+        let mut gb_map: AHashMap<i64, (Vec<f64>, Vec<f64>)> = AHashMap::new();
+
+        // R31: Parallel JOIN probe for dense-key + flat-gb + no-filter fast path.
+        // gb_lookup is read-only after construction; each thread gets its own flat accumulator
+        // (tiny: gb_range_r × n_agg × 8B = typically 80-160 bytes), so merge is negligible.
+        let mut ran_parallel = false;
+        if use_dense_key && use_flat_gb && left_filter.is_none() && right_pred.is_none() {
+            use rayon::prelude::*;
+            let n_threads = rayon::current_num_threads().max(1);
+            let nc = left_chunks.len();
+            let csz = (nc + n_threads - 1) / n_threads;
+            // Extract aggregate ops as (kind, col): 0=Count, 1=Sum(col), 2=Avg(col)
+            let agg_ops: Vec<(u8, usize)> = sel.aggregates.iter().map(|(agg, _, _)| match agg {
+                AggregateExpr::Count | AggregateExpr::CountColumn(_) => (0u8, 0),
+                AggregateExpr::Sum(c) => (1u8, *c),
+                AggregateExpr::Avg(c) => (2u8, *c),
+                _ => (0u8, 0),
+            }).collect();
+            let gl = &gb_lookup[..];
+            let km = key_min_r;
+            let gm = gb_min_r;
+            let gr = gb_range_r;
+            let na = n_agg;
+            let lkc = left_key_col;
+
+            let thread_accs: Vec<(Vec<f64>, Vec<f64>, Vec<u32>)> =
+                (0usize..n_threads).into_par_iter().map(|tid| {
+                    let start = tid * csz;
+                    let end = (start + csz).min(nc);
+                    let mut fs = vec![0.0f64; gr * na];
+                    let mut fc = vec![0.0f64; gr * na];
+                    let mut fgc = vec![0u32; gr];
+                    for chunk in &left_chunks[start..end] {
+                        let n = chunk.len();
+                        let mut key_buf = [0i64; 2048];
+                        let keys = match i64_as_slice(chunk.column(lkc), &mut key_buf) {
+                            Some(s) => s, None => continue,
+                        };
+                        // Load agg values into per-agg f64 vecs
+                        let mut agg_f64: Vec<Vec<f64>> = agg_ops.iter().map(|&(kind, col)| {
+                            if kind == 0 { return vec![]; }
+                            let cv = chunk.column(col);
+                            if let Some(s) = cv.as_f64_slice() {
+                                return s[..n].to_vec();
+                            }
+                            let mut ibuf = [0i64; 2048];
+                            if let Some(s) = i64_as_slice(cv, &mut ibuf) {
+                                s[..n].iter().map(|&v| v as f64).collect()
+                            } else { vec![] }
+                        }).collect();
+
+                        // 4-row unrolled probe into gb_lookup
+                        let mut row = 0usize;
+                        while row + 4 <= n {
+                            let i0 = (unsafe { *keys.get_unchecked(row  ) } - km) as usize;
+                            let i1 = (unsafe { *keys.get_unchecked(row+1) } - km) as usize;
+                            let i2 = (unsafe { *keys.get_unchecked(row+2) } - km) as usize;
+                            let i3 = (unsafe { *keys.get_unchecked(row+3) } - km) as usize;
+                            let (g0, g1, g2, g3) = unsafe {(
+                                *gl.get_unchecked(i0), *gl.get_unchecked(i1),
+                                *gl.get_unchecked(i2), *gl.get_unchecked(i3),
+                            )};
+                            for (dr, g) in [(0, g0), (1, g1), (2, g2), (3, g3)] {
+                                if g != i64::MIN {
+                                    let gi = (g - gm) as usize;
+                                    fgc[gi] += 1;
+                                    for (ai, &(kind, _)) in agg_ops.iter().enumerate() {
+                                        match kind {
+                                            0 => fc[gi * na + ai] += 1.0,
+                                            1 => fs[gi * na + ai] += agg_f64[ai][row + dr],
+                                            _ => { fs[gi * na + ai] += agg_f64[ai][row + dr]; fc[gi * na + ai] += 1.0; }
+                                        }
+                                    }
+                                }
+                            }
+                            row += 4;
+                        }
+                        for row in row..n {
+                            let i = (keys[row] - km) as usize;
+                            if i >= gl.len() { continue; }
+                            let g = unsafe { *gl.get_unchecked(i) };
+                            if g == i64::MIN { continue; }
+                            let gi = (g - gm) as usize;
+                            fgc[gi] += 1;
+                            for (ai, &(kind, _)) in agg_ops.iter().enumerate() {
+                                match kind {
+                                    0 => fc[gi * na + ai] += 1.0,
+                                    1 => fs[gi * na + ai] += agg_f64[ai][row],
+                                    _ => { fs[gi * na + ai] += agg_f64[ai][row]; fc[gi * na + ai] += 1.0; }
+                                }
+                            }
+                        }
+                    }
+                    (fs, fc, fgc)
+                }).collect();
+
+            // Merge thread accumulators
+            for (tfs, tfc, tfgc) in thread_accs {
+                for i in 0..flat_sum.len() { flat_sum[i] += tfs[i]; }
+                for i in 0..flat_cnt.len() { flat_cnt[i] += tfc[i]; }
+                for i in 0..flat_grp_cnt.len() { flat_grp_cnt[i] += tfgc[i]; }
+            }
+            ran_parallel = true;
+        }
+
+        if !ran_parallel { for chunk in left_chunks.iter() {
+            let n = chunk.len();
+            let mask: Option<([u8; 2048], usize)> = if let Some(ref lf) = left_filter {
+                match eval_pred_mask(lf, chunk) {
+                    Some(m) => Some(m),
+                    None => return None,
+                }
+            } else { None };
+
+            let mut key_buf = [0i64; 2048];
+            let keys = match i64_as_slice(chunk.column(left_key_col), &mut key_buf) {
+                Some(s) => s, None => return None,
+            };
+
+            let mut agg_bufs: Vec<[f64; 2048]> = vec![[0.0f64; 2048]; n_agg];
+            for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                match agg {
+                    AggregateExpr::Sum(c) | AggregateExpr::Avg(c) => {
+                        let col = chunk.column(*c);
+                        if let Some(s) = col.as_f64_slice() {
+                            agg_bufs[ai][..n].copy_from_slice(&s[..n]);
+                        } else {
+                            let mut ibuf = [0i64; 2048];
+                            match i64_as_slice(col, &mut ibuf) {
+                                Some(s) => { for i in 0..n { agg_bufs[ai][i] = s[i] as f64; } }
+                                None => return None,
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // 4-row unrolled probe: dense-key + flat-gb + no filters hides L2 latency
+            // by issuing 4 independent Vec loads that the CPU pipelines simultaneously.
+            if use_dense_key && use_flat_gb && mask.is_none() && right_pred.is_none() {
+                let mut row = 0usize;
+                while row + 4 <= n {
+                    let (i0, i1, i2, i3) = unsafe {(
+                        (*keys.get_unchecked(row+0) - key_min_r) as usize,
+                        (*keys.get_unchecked(row+1) - key_min_r) as usize,
+                        (*keys.get_unchecked(row+2) - key_min_r) as usize,
+                        (*keys.get_unchecked(row+3) - key_min_r) as usize,
+                    )};
+                    // Use compact gb_lookup (8B/entry) instead of right_vec (24B/entry) — 3× smaller footprint
+                    let (g0, g1, g2, g3) = unsafe {(
+                        *gb_lookup.get_unchecked(i0),
+                        *gb_lookup.get_unchecked(i1),
+                        *gb_lookup.get_unchecked(i2),
+                        *gb_lookup.get_unchecked(i3),
+                    )};
+                    if g0 != i64::MIN {
+                        let gi = (g0 - gb_min_r) as usize;
+                        unsafe { *flat_grp_cnt.get_unchecked_mut(gi) += 1; }
+                        for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                            match agg {
+                                AggregateExpr::Count | AggregateExpr::CountColumn(_) => unsafe { *flat_cnt.get_unchecked_mut(gi * n_agg + ai) += 1.0; },
+                                AggregateExpr::Sum(_) => unsafe { *flat_sum.get_unchecked_mut(gi * n_agg + ai) += agg_bufs[ai][row]; },
+                                AggregateExpr::Avg(_) => unsafe { *flat_sum.get_unchecked_mut(gi * n_agg + ai) += agg_bufs[ai][row]; *flat_cnt.get_unchecked_mut(gi * n_agg + ai) += 1.0; },
+                                _ => {}
+                            }
+                        }
+                    }
+                    if g1 != i64::MIN {
+                        let gi = (g1 - gb_min_r) as usize;
+                        unsafe { *flat_grp_cnt.get_unchecked_mut(gi) += 1; }
+                        for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                            match agg {
+                                AggregateExpr::Count | AggregateExpr::CountColumn(_) => unsafe { *flat_cnt.get_unchecked_mut(gi * n_agg + ai) += 1.0; },
+                                AggregateExpr::Sum(_) => unsafe { *flat_sum.get_unchecked_mut(gi * n_agg + ai) += agg_bufs[ai][row+1]; },
+                                AggregateExpr::Avg(_) => unsafe { *flat_sum.get_unchecked_mut(gi * n_agg + ai) += agg_bufs[ai][row+1]; *flat_cnt.get_unchecked_mut(gi * n_agg + ai) += 1.0; },
+                                _ => {}
+                            }
+                        }
+                    }
+                    if g2 != i64::MIN {
+                        let gi = (g2 - gb_min_r) as usize;
+                        unsafe { *flat_grp_cnt.get_unchecked_mut(gi) += 1; }
+                        for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                            match agg {
+                                AggregateExpr::Count | AggregateExpr::CountColumn(_) => unsafe { *flat_cnt.get_unchecked_mut(gi * n_agg + ai) += 1.0; },
+                                AggregateExpr::Sum(_) => unsafe { *flat_sum.get_unchecked_mut(gi * n_agg + ai) += agg_bufs[ai][row+2]; },
+                                AggregateExpr::Avg(_) => unsafe { *flat_sum.get_unchecked_mut(gi * n_agg + ai) += agg_bufs[ai][row+2]; *flat_cnt.get_unchecked_mut(gi * n_agg + ai) += 1.0; },
+                                _ => {}
+                            }
+                        }
+                    }
+                    if g3 != i64::MIN {
+                        let gi = (g3 - gb_min_r) as usize;
+                        unsafe { *flat_grp_cnt.get_unchecked_mut(gi) += 1; }
+                        for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                            match agg {
+                                AggregateExpr::Count | AggregateExpr::CountColumn(_) => unsafe { *flat_cnt.get_unchecked_mut(gi * n_agg + ai) += 1.0; },
+                                AggregateExpr::Sum(_) => unsafe { *flat_sum.get_unchecked_mut(gi * n_agg + ai) += agg_bufs[ai][row+3]; },
+                                AggregateExpr::Avg(_) => unsafe { *flat_sum.get_unchecked_mut(gi * n_agg + ai) += agg_bufs[ai][row+3]; *flat_cnt.get_unchecked_mut(gi * n_agg + ai) += 1.0; },
+                                _ => {}
+                            }
+                        }
+                    }
+                    row += 4;
+                }
+                // scalar tail
+                for row in row..n {
+                    let i = (keys[row] - key_min_r) as usize;
+                    if i >= key_range_r { continue; }
+                    let (present, gb_val, _) = right_vec[i];
+                    if !present { continue; }
+                    let gi = (gb_val - gb_min_r) as usize;
+                    flat_grp_cnt[gi] += 1;
+                    for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                        match agg {
+                            AggregateExpr::Count | AggregateExpr::CountColumn(_) => flat_cnt[gi * n_agg + ai] += 1.0,
+                            AggregateExpr::Sum(_) => flat_sum[gi * n_agg + ai] += agg_bufs[ai][row],
+                            AggregateExpr::Avg(_) => { flat_sum[gi * n_agg + ai] += agg_bufs[ai][row]; flat_cnt[gi * n_agg + ai] += 1.0; }
+                            _ => {}
+                        }
+                    }
+                }
+                continue; // chunk done — skip the general loop below
+            }
+
+            for row in 0..n {
+                if mask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
+                let key = keys[row];
+                // Dense Vec probe: ~2ns vs AHashMap ~15ns for sequential user_id pattern
+                let (gb_val, filter_val) = if use_dense_key {
+                    let idx = (key - key_min_r) as usize;
+                    if idx >= key_range_r { continue; }
+                    let (present, gv, fv) = right_vec[idx];
+                    if !present { continue; }
+                    (gv, fv)
+                } else {
+                    match right_map.get(&key) { Some(&(gv, fv)) => (gv, fv), None => continue }
+                };
+                if !check_right(&right_pred, filter_val) { continue; }
+
+                if use_flat_gb {
+                    let gi = (gb_val - gb_min_r) as usize;
+                    flat_grp_cnt[gi] += 1;
+                    for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                        match agg {
+                            AggregateExpr::Count | AggregateExpr::CountColumn(_) => flat_cnt[gi * n_agg + ai] += 1.0,
+                            AggregateExpr::Sum(_) => flat_sum[gi * n_agg + ai] += agg_bufs[ai][row],
+                            AggregateExpr::Avg(_) => {
+                                flat_sum[gi * n_agg + ai] += agg_bufs[ai][row];
+                                flat_cnt[gi * n_agg + ai] += 1.0;
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if right_gb_col.is_some() {
+                    let (sums, cnts) = gb_map.entry(gb_val).or_insert_with(|| (vec![0.0; n_agg], vec![0.0; n_agg]));
+                    for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                        match agg {
+                            AggregateExpr::Count | AggregateExpr::CountColumn(_) => cnts[ai] += 1.0,
+                            AggregateExpr::Sum(_) => sums[ai] += agg_bufs[ai][row],
+                            AggregateExpr::Avg(_) => { sums[ai] += agg_bufs[ai][row]; cnts[ai] += 1.0; }
+                            _ => {}
+                        }
+                    }
+                } else {
+                    for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                        match agg {
+                            AggregateExpr::Count | AggregateExpr::CountColumn(_) => no_gb_cnt[ai] += 1.0,
+                            AggregateExpr::Sum(_) => no_gb_sum[ai] += agg_bufs[ai][row],
+                            AggregateExpr::Avg(_) => { no_gb_sum[ai] += agg_bufs[ai][row]; no_gb_cnt[ai] += 1.0; }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }} // close if !ran_parallel
+
+        // Build output schema
+        let mut out_columns: Vec<String> = Vec::new();
+        let mut out_types: Vec<DataType> = Vec::new();
+        for &gi in &sel.group_by_indices {
+            let (name, dt) = &sel.table_schema[gi];
+            out_columns.push(name.clone());
+            out_types.push(*dt);
+        }
+        for (_, name, dt) in &sel.aggregates {
+            out_columns.push(name.clone());
+            out_types.push(*dt);
+        }
+
+        let mut rows: Vec<Vec<Value>> = Vec::new();
+        if use_flat_gb {
+            // Flat array output: iterate in tier order (already sorted by gi)
+            for gi in 0..gb_range_r {
+                if flat_grp_cnt[gi] == 0 { continue; }
+                let tier = gb_min_r + gi as i64;
+                let mut row = vec![Value::Int(tier)];
+                for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                    match agg {
+                        AggregateExpr::Count | AggregateExpr::CountColumn(_) => row.push(Value::Int(flat_cnt[gi * n_agg + ai] as i64)),
+                        AggregateExpr::Sum(_) => row.push(Value::Float(flat_sum[gi * n_agg + ai])),
+                        AggregateExpr::Avg(_) => {
+                            let c = flat_cnt[gi * n_agg + ai];
+                            row.push(Value::Float(if c > 0.0 { flat_sum[gi * n_agg + ai] / c } else { 0.0 }));
+                        }
+                        _ => {}
+                    }
+                }
+                rows.push(row);
+            }
+        } else if right_gb_col.is_some() {
+            for (tier, (sums, cnts)) in &gb_map {
+                let mut row = vec![Value::Int(*tier)];
+                for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                    match agg {
+                        AggregateExpr::Count | AggregateExpr::CountColumn(_) => row.push(Value::Int(cnts[ai] as i64)),
+                        AggregateExpr::Sum(_) => row.push(Value::Float(sums[ai])),
+                        AggregateExpr::Avg(_) => {
+                            row.push(Value::Float(if cnts[ai] > 0.0 { sums[ai] / cnts[ai] } else { 0.0 }));
+                        }
+                        _ => {}
+                    }
+                }
+                rows.push(row);
+            }
+            rows.sort_by(|a, b| match (&a[0], &b[0]) {
+                (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                _ => std::cmp::Ordering::Equal,
+            });
+        } else {
+            let mut row = Vec::new();
+            for (ai, (agg, _, _)) in sel.aggregates.iter().enumerate() {
+                match agg {
+                    AggregateExpr::Count | AggregateExpr::CountColumn(_) => row.push(Value::Int(no_gb_cnt[ai] as i64)),
+                    AggregateExpr::Sum(_) => row.push(Value::Float(no_gb_sum[ai])),
+                    AggregateExpr::Avg(_) => {
+                        row.push(Value::Float(if no_gb_cnt[ai] > 0.0 { no_gb_sum[ai] / no_gb_cnt[ai] } else { 0.0 }));
+                    }
+                    _ => {}
+                }
+            }
+            rows.push(row);
+        }
+
+        Some(QueryResult { columns: out_columns, types: out_types, rows })
     }
 
     fn try_metadata_answer(

@@ -12,6 +12,8 @@ pub enum WindowFunc {
     Lag { col: usize, offset: usize, default: Value },
     /// LEAD(col, offset, default)
     Lead { col: usize, offset: usize, default: Value },
+    /// SUM(col) OVER (PARTITION BY ... ORDER BY ...)
+    RunningSum { col: usize },
 }
 
 /// Partition + order specification for a window.
@@ -96,6 +98,7 @@ impl PhysicalOperator for WindowOperator {
                 WindowFunc::Lag { col, .. } | WindowFunc::Lead { col, .. } => {
                     self.input_schema.get(*col).map(|(_, dt)| *dt).unwrap_or(DataType::Int64)
                 }
+                WindowFunc::RunningSum { .. } => DataType::Float64,
             };
             schema.push((spec.output_name.clone(), dt));
         }
@@ -196,6 +199,17 @@ fn compute_window(spec: &WindowSpec, col_data: &[Vec<Value>], total_rows: usize)
                     } else {
                         default.clone()
                     };
+                }
+            }
+            WindowFunc::RunningSum { col } => {
+                let mut running = 0.0f64;
+                for &row_idx in &sorted_indices {
+                    running += match col_data[*col][row_idx] {
+                        Value::Float(v) => v,
+                        Value::Int(v) => v as f64,
+                        _ => 0.0,
+                    };
+                    result[row_idx] = Value::Float(running);
                 }
             }
         }

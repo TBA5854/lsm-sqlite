@@ -4,7 +4,7 @@ use crate::execution::vector::{DataChunk, Vector};
 use crate::storage::hll::HllSketch;
 use crate::types::{DataType, Value};
 use std::collections::HashMap;
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 
 #[derive(Debug, Clone)]
 pub enum AggregateExpr {
@@ -24,6 +24,8 @@ pub enum AggregateExpr {
     Variance(usize),
     /// STRING_AGG(col, sep) — concatenate strings with separator
     StringAgg(usize, String),
+    /// COUNT(DISTINCT col) — exact distinct count
+    CountDistinct(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +40,7 @@ enum AccumulatorState {
     /// Welford's online algorithm: (count, mean, M2)
     Welford { count: u64, mean: f64, m2: f64, is_stddev: bool },
     StringAgg { parts: Vec<String>, sep: String },
+    CountDistinctAny(AHashSet<String>),
 }
 
 impl AccumulatorState {
@@ -64,6 +67,7 @@ impl AccumulatorState {
             AggregateExpr::StringAgg(_, sep) => AccumulatorState::StringAgg {
                 parts: vec![], sep: sep.clone(),
             },
+            AggregateExpr::CountDistinct(_) => AccumulatorState::CountDistinctAny(AHashSet::new()),
         }
     }
 
@@ -112,6 +116,9 @@ impl AccumulatorState {
                     parts.push(s.clone());
                 }
             }
+            AccumulatorState::CountDistinctAny(set) => {
+                set.insert(format!("{:?}", value));
+            }
         }
     }
 
@@ -143,6 +150,7 @@ impl AccumulatorState {
             AccumulatorState::StringAgg { parts, sep } => {
                 Value::String(parts.join(sep.as_str()))
             }
+            AccumulatorState::CountDistinctAny(set) => Value::Int(set.len() as i64),
         }
     }
 
@@ -201,6 +209,9 @@ impl AccumulatorState {
                 AccumulatorState::StringAgg { parts: p1, .. },
                 AccumulatorState::StringAgg { parts: p2, .. },
             ) => p1.extend_from_slice(p2),
+            (AccumulatorState::CountDistinctAny(a), AccumulatorState::CountDistinctAny(b)) => {
+                a.extend(b.iter().cloned());
+            }
             _ => {}
         }
     }
@@ -243,7 +254,8 @@ fn agg_expr_value(expr: &AggregateExpr, chunk: &DataChunk, row_idx: usize) -> Va
         | AggregateExpr::ApproxPercentile(col, _)
         | AggregateExpr::Stddev(col)
         | AggregateExpr::Variance(col)
-        | AggregateExpr::StringAgg(col, _) => chunk.column(*col).get_value(row_idx),
+        | AggregateExpr::StringAgg(col, _)
+        | AggregateExpr::CountDistinct(col) => chunk.column(*col).get_value(row_idx),
     }
 }
 

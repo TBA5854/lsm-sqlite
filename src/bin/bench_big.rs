@@ -92,6 +92,17 @@ fn main() {
         // Approx
         ("APPROX_CD uid",      "SELECT APPROX_COUNT_DISTINCT(user_id) FROM events"),
         ("APPROX_PCT amt",     "SELECT APPROX_PERCENTILE(amount, 0.99) FROM events"),
+        // JOINs
+        ("JOIN COUNT",         "SELECT COUNT(*) FROM events e JOIN users u ON e.user_id = u.user_id"),
+        ("JOIN SUM",           "SELECT SUM(e.amount) FROM events e JOIN users u ON e.user_id = u.user_id"),
+        ("JOIN GB tier",       "SELECT u.tier, COUNT(*) FROM events e JOIN users u ON e.user_id = u.user_id GROUP BY u.tier"),
+        ("JOIN filtered",      "SELECT COUNT(*) FROM events e JOIN users u ON e.user_id = u.user_id WHERE e.status = 1 AND u.tier > 2"),
+        ("JOIN 2agg",          "SELECT u.tier, COUNT(*), AVG(e.amount) FROM events e JOIN users u ON e.user_id = u.user_id GROUP BY u.tier"),
+        // Window functions
+        ("WIN rank amt",       "SELECT id, amount, RANK() OVER (ORDER BY amount DESC) AS rnk FROM events LIMIT 1000"),
+        ("WIN rownum",         "SELECT id, status, ROW_NUMBER() OVER (PARTITION BY status ORDER BY amount DESC) AS rn FROM events LIMIT 1000"),
+        ("WIN running sum",    "SELECT id, amount, SUM(amount) OVER (PARTITION BY status ORDER BY id) AS running FROM events LIMIT 1000"),
+        ("WIN lag",            "SELECT id, amount, LAG(amount, 1) OVER (ORDER BY id) AS prev FROM events LIMIT 1000"),
     ];
 
     // Warm up all queries
@@ -106,7 +117,9 @@ fn main() {
     let mut results: Vec<(String, Option<f64>)> = Vec::new();
 
     for (label, sql) in queries {
-        let iters: usize = if label.contains("3col") || label.contains("2col") || label.contains("HAVING") || label.contains("DISTINCT") {
+        let iters: usize = if label.contains("WIN") {
+            10
+        } else if label.contains("3col") || label.contains("2col") || label.contains("HAVING") || label.contains("DISTINCT") {
             30
         } else if label.contains("JOIN") {
             20
