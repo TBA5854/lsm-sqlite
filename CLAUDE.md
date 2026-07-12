@@ -1,10 +1,10 @@
-# TiBeAtDB — Claude Code Context
+# TurBoADB — Claude Code Context
 
 **Branch**: `perf-profile` | **Main**: `feature/columnar-phase-3`  
 **Schema**: `id BIGINT, user_id BIGINT, status BIGINT, level BIGINT, amount DOUBLE` (5 cols, NO country)  
 **Bench**: `cargo run --release --bin bench_10m` then `python3 benches/compare_10m.py` — always sequential, never simultaneous  
 **Tests**: `cargo test --lib` — 189 tests must pass after every change  
-**Rule**: Always run TiBeAtDB bench then DuckDB comparison back-to-back for thermally-normalized ratios. Never conclude from absolute numbers alone.
+**Rule**: Always run TurBoADB bench then DuckDB comparison back-to-back for thermally-normalized ratios. Never conclude from absolute numbers alone.
 
 ---
 
@@ -12,7 +12,7 @@
 
 **22/22 wins vs DuckDB** (in-memory, 10M rows). Key numbers:
 
-| Query | TiBeAtDB | DuckDB | Ratio |
+| Query | TurBoADB | DuckDB | Ratio |
 |---|---:|---:|---|
 | COUNT(*) | 2.1 µs | 544 µs | 259x |
 | COUNT WHERE eq | 3,735 µs | ~7,500 µs | 2.0x |

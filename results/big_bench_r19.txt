@@ -1,0 +1,280 @@
+warning: unused import: `execute_select_plan`
+ --> src/database.rs:9:80
+  |
+9 | use crate::query::sql_planner::{execute_bound_plan, execute_bound_plan_chunks, execute_select_plan, needed_columns, QueryResult};
+  |                                                                                ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::storage::columnar::encoding::rle::RleEncoder`
+    --> src/database.rs:1249:13
+     |
+1249 |         use crate::storage::columnar::encoding::rle::RleEncoder;
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::execution::vector::VectorData`
+    --> src/database.rs:1356:13
+     |
+1356 |         use crate::execution::vector::VectorData;
+     |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused variable: `n`
+   --> src/database.rs:153:9
+    |
+153 |     let n = chunk.len();
+    |         ^ help: if this is intentional, prefix it with an underscore: `_n`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `select`
+   --> src/database.rs:608:55
+    |
+608 |             BoundPlan::CreateView { name, or_replace, select } => {
+    |                                                       ^^^^^^ help: try ignoring the field: `select: _`
+
+warning: variable does not need to be mutable
+    --> src/database.rs:2135:21
+     |
+2135 |         if let Some(mut counts) = count_only_accum {
+     |                     ----^^^^^^
+     |                     |
+     |                     help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `int_vals`
+    --> src/database.rs:1613:29
+     |
+1613 |                         let int_vals: Option<&[i64]> = if let Some(ic) = int_col {
+     |                             ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_int_vals`
+
+warning: unused variable: `max1`
+    --> src/database.rs:1809:20
+     |
+1809 |         let (min1, max1, range1) = if n_group_cols >= 2 {
+     |                    ^^^^ help: if this is intentional, prefix it with an underscore: `_max1`
+
+warning: unused variable: `counts`
+    --> src/database.rs:2135:21
+     |
+2135 |         if let Some(mut counts) = count_only_accum {
+     |                     ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_counts`
+
+warning: value assigned to `part_max` is never read
+    --> src/database.rs:3762:40
+     |
+3762 |                     let mut part_max = 0i64;
+     |                                        ^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `v`
+    --> src/database.rs:3907:38
+     |
+3907 |                     Predicate::Eq(c, v) | Predicate::Neq(c, v) | Predicate::Lt(c, v) |
+     |                                      ^                      ^                     ^
+3908 |                     Predicate::Le(c, v) | Predicate::Gt(c, v) | Predicate::Ge(c, v) => {
+     |                                      ^                     ^                     ^
+     |
+help: if this is intentional, prefix it with an underscore
+     |
+3907 ~                     Predicate::Eq(c, _v) | Predicate::Neq(c, _v) | Predicate::Lt(c, _v) |
+3908 ~                     Predicate::Le(c, _v) | Predicate::Gt(c, _v) | Predicate::Ge(c, _v) => {
+     |
+
+warning: unused variable: `len`
+  --> src/execution/vector.rs:26:13
+   |
+26 |         let len = values.len();
+   |             ^^^ help: if this is intentional, prefix it with an underscore: `_len`
+
+warning: function `get_f64_val` is never used
+   --> src/database.rs:101:4
+    |
+101 | fn get_f64_val(chunk: &DataChunk, col: usize, row: usize) -> f64 {
+    |    ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `row_group_size` is never read
+   --> src/database.rs:318:5
+    |
+313 | pub struct Database {
+    |            -------- field in this struct
+...
+318 |     row_group_size: usize,
+    |     ^^^^^^^^^^^^^^
+
+warning: struct `GBAccum` is never constructed
+    --> src/database.rs:2208:20
+     |
+2208 |             struct GBAccum { accum: Vec<f64>, active: Vec<bool>, ok: bool }
+     |                    ^^^^^^^
+
+warning: function `eval_fused_f64` is never used
+    --> src/database.rs:2662:12
+     |
+2662 |         fn eval_fused_f64(v: f64, threshold: f64, op: CmpOp2) -> u8 {
+     |            ^^^^^^^^^^^^^^
+
+warning: method `merge` is never used
+   --> src/execution/operators/aggregate.rs:157:8
+    |
+ 46 | impl AccumulatorState {
+    | --------------------- method in this implementation
+...
+157 |     fn merge(&mut self, other: &AccumulatorState) {
+    |        ^^^^^
+
+warning: methods `parse_create_table` and `parse_drop_table` are never used
+   --> src/query/sql_parser.rs:442:8
+    |
+ 40 | impl SqlParser {
+    | -------------- methods in this implementation
+...
+442 |     fn parse_create_table(&mut self) -> Result<CreateTableStmt, QueryError> {
+    |        ^^^^^^^^^^^^^^^^^^
+...
+504 |     fn parse_drop_table(&mut self) -> Result<DropTableStmt, QueryError> {
+    |        ^^^^^^^^^^^^^^^^
+
+warning: field `reader_idx` is never read
+  --> src/storage/compaction/merger.rs:18:13
+   |
+16 |         struct MergeEntry {
+   |                ---------- field in this struct
+17 |             row: crate::types::RowDisk,
+18 |             reader_idx: usize,
+   |             ^^^^^^^^^^
+
+warning: field `path` is never read
+   --> src/storage/wal.rs:135:5
+    |
+132 | pub struct WalWriter {
+    |            --------- field in this struct
+...
+135 |     path: PathBuf,
+    |     ^^^^
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+   --> src/execution/vector.rs:125:23
+    |
+125 |     pub fn as_i64_cow(&self) -> Option<std::borrow::Cow<[i64]>> {
+    |                       ^^^^^            ^^^^^^^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+    |                       |
+    |                       the lifetime is elided here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+    = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+    |
+125 |     pub fn as_i64_cow(&self) -> Option<std::borrow::Cow<'_, [i64]>> {
+    |                                                         +++
+
+warning: `lsm` (lib) generated 21 warnings (run `cargo fix --lib -p lsm` to apply 12 suggestions)
+    Finished `release` profile [optimized] target(s) in 0.04s
+     Running `target/release/bench_big`
+Inserting 10000000 events...
+Inserting 10000 users...
+Insert: 20.43s
+Warming...
+[SLOW QUERY 1421.6ms] SELECT category, COUNT(*) FROM events GROUP BY category
+Benchmarking...
+  COUNT(*)                         2.08 µs
+  SUM(amount)                     53.64 µs
+  AVG(level)                      31.19 µs
+  MIN+MAX                         93.39 µs
+  5 aggs                         172.91 µs
+  COUNT WHERE eq                3021.04 µs
+  SUM WHERE gt                  8621.74 µs
+  COUNT WHERE AND               8228.23 µs
+  AVG WHERE lt                  7488.09 µs
+  SUM WHERE neq                 9233.97 µs
+  GB status COUNT              10009.08 µs
+  GB status SUM                13848.29 µs
+  GB 2col COUNT                 9750.79 µs
+  GB 2col AVG                  23788.49 µs
+  GB filter SUM                12025.40 µs
+  GB 3col COUNT               109334.97 µs
+  GB 3col SUM                 111483.10 µs
+  GB cat COUNT                  8027.26 µs
+  GB cat SUM                   15356.85 µs
+  GB cat+status                32977.03 µs
+  HAVING cnt>2M                 5270.58 µs
+  HAVING sum                   15133.28 µs
+  COUNT DISTINCT uid           34423.67 µs
+  COUNT DISTINCT cat               8.23 µs
+  TOP10 DESC                    4440.38 µs
+  TOP100 DESC                   5010.10 µs
+  TOP10 ASC                     6459.72 µs
+  TOP10 2key                   15091.99 µs
+  TOP5 OFFSET                   6928.06 µs
+  CARD uid<100                  6559.94 µs
+  CARD lvl between              6925.98 µs
+  CARD multi-or                 6770.37 µs
+  APPROX_CD uid                29041.09 µs
+  APPROX_PCT amt               35002.68 µs
+  JOIN COUNT                       5.47 µs
+  JOIN SUM                       196.61 µs
+  JOIN GB tier                 44352.81 µs
+  JOIN filtered                40816.82 µs
+  JOIN 2agg                    62472.61 µs
+  WIN rank amt                  5704.42 µs
+  WIN rownum                   33743.34 µs
+  WIN running sum                147.30 µs
+  WIN lag                        123.40 µs
+# TiBeAtDB Big Benchmark — 10M Events + 10K Users
+
+**Date**: 2026-xx-xx (unix 1779268067)
+**Rows**: 10000000 events (6 cols) + 10000 users (3 cols)
+**Insert time**: 20.43s
+**Buffer**: 512 MB
+
+## Query Timings
+
+| Query | Time (µs) | Time (ms) |
+|---|---:|---:|
+| COUNT(*) | 2.08 | 0.002 |
+| SUM(amount) | 53.64 | 0.054 |
+| AVG(level) | 31.19 | 0.031 |
+| MIN+MAX | 93.39 | 0.093 |
+| 5 aggs | 172.91 | 0.173 |
+| COUNT WHERE eq | 3021.04 | 3.021 |
+| SUM WHERE gt | 8621.74 | 8.622 |
+| COUNT WHERE AND | 8228.23 | 8.228 |
+| AVG WHERE lt | 7488.09 | 7.488 |
+| SUM WHERE neq | 9233.97 | 9.234 |
+| GB status COUNT | 10009.08 | 10.009 |
+| GB status SUM | 13848.29 | 13.848 |
+| GB 2col COUNT | 9750.79 | 9.751 |
+| GB 2col AVG | 23788.49 | 23.788 |
+| GB filter SUM | 12025.40 | 12.025 |
+| GB 3col COUNT | 109334.97 | 109.335 |
+| GB 3col SUM | 111483.10 | 111.483 |
+| GB cat COUNT | 8027.26 | 8.027 |
+| GB cat SUM | 15356.85 | 15.357 |
+| GB cat+status | 32977.03 | 32.977 |
+| HAVING cnt>2M | 5270.58 | 5.271 |
+| HAVING sum | 15133.28 | 15.133 |
+| COUNT DISTINCT uid | 34423.67 | 34.424 |
+| COUNT DISTINCT cat | 8.23 | 0.008 |
+| TOP10 DESC | 4440.38 | 4.440 |
+| TOP100 DESC | 5010.10 | 5.010 |
+| TOP10 ASC | 6459.72 | 6.460 |
+| TOP10 2key | 15091.99 | 15.092 |
+| TOP5 OFFSET | 6928.06 | 6.928 |
+| CARD uid<100 | 6559.94 | 6.560 |
+| CARD lvl between | 6925.98 | 6.926 |
+| CARD multi-or | 6770.37 | 6.770 |
+| APPROX_CD uid | 29041.09 | 29.041 |
+| APPROX_PCT amt | 35002.68 | 35.003 |
+| JOIN COUNT | 5.47 | 0.005 |
+| JOIN SUM | 196.61 | 0.197 |
+| JOIN GB tier | 44352.81 | 44.353 |
+| JOIN filtered | 40816.82 | 40.817 |
+| JOIN 2agg | 62472.61 | 62.473 |
+| WIN rank amt | 5704.42 | 5.704 |
+| WIN rownum | 33743.34 | 33.743 |
+| WIN running sum | 147.30 | 0.147 |
+| WIN lag | 123.40 | 0.123 |

@@ -145,7 +145,7 @@ fn main() {
     }
 
     // Output markdown
-    println!("# TiBeAtDB Big Benchmark — 10M Events + 10K Users");
+    println!("# TurBoADB Big Benchmark — 10M Events + 10K Users");
     println!();
     println!("**Date**: {}", chrono_now());
     println!("**Rows**: {} events (6 cols) + {} users (3 cols)", n, n_users);

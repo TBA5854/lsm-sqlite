@@ -60,7 +60,7 @@ impl TbaResult {
 
 // ─── Lifecycle ────────────────────────────────────────────────────────────────
 
-/// Open or create a TiBeAtDB database at `path`.
+/// Open or create a TurBoADB database at `path`.
 /// Returns a pointer to a TbaDb handle, or NULL on failure.
 /// The caller must call tba_close() when done.
 #[unsafe(no_mangle)]

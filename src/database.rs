@@ -304,6 +304,37 @@ impl OACount {
     }
 }
 
+struct OASum {
+    keys: Vec<u64>,  // u64::MAX = empty
+    sums: Vec<f64>,
+    mask: usize,
+    distinct: usize,
+}
+impl OASum {
+    fn new(sz: usize) -> Self {
+        debug_assert!(sz.is_power_of_two());
+        Self { keys: vec![u64::MAX; sz], sums: vec![0.0; sz], mask: sz - 1, distinct: 0 }
+    }
+    fn add(&mut self, key: u64, v: f64) -> bool {
+        let mut slot = (key ^ key.wrapping_shr(33)) as usize & self.mask;
+        loop {
+            let k = self.keys[slot];
+            if k == u64::MAX {
+                if self.distinct * 4 >= self.keys.len() * 3 { return false; }
+                self.keys[slot] = key;
+                self.sums[slot] = v;
+                self.distinct += 1;
+                return true;
+            }
+            if k == key {
+                self.sums[slot] += v;
+                return true;
+            }
+            slot = (slot + 1) & self.mask;
+        }
+    }
+}
+
 fn i64_as_slice<'a>(v: &'a Vector, buf: &'a mut [i64; 2048]) -> Option<&'a [i64]> {
     if let Some(s) = v.as_i64_slice() { return Some(s); }
     if let Some((data, bw, base, count)) = v.as_packed_int() {
@@ -2023,10 +2054,107 @@ impl Database {
                 // OACount overflowed or merge failed: fall through to AHashMap path below.
             }
 
+            // SUM-only fast path: thread-partitioned OASum table for the 3-key hot query.
+            // This avoids the general packed-key AHashMap + per-group Vec<f64> overhead.
+            if !has_filter && ops.len() == 1 && matches!(ops[0], AggOp::SumF64(_) | AggOp::SumI64(_)) {
+                use rayon::prelude::*;
+                const OA_SZ: usize = 65536;
+                let sum_col = match ops[0] {
+                    AggOp::SumF64(c) | AggOp::SumI64(c) => c,
+                    _ => unreachable!(),
+                };
+                let is_f64 = matches!(ops[0], AggOp::SumF64(_));
+                let n_threads = rayon::current_num_threads().max(1);
+                let nc = chunks.len();
+                let csz = (nc + n_threads - 1) / n_threads;
+                let local_tables: Vec<Option<OASum>> = (0usize..n_threads).into_par_iter().map(|tid| {
+                    let start = tid * csz;
+                    let end = (start + csz).min(nc);
+                    if start >= end { return Some(OASum::new(OA_SZ)); }
+                    let mut local = OASum::new(OA_SZ);
+                    for chunk in &chunks[start..end] {
+                        let n = chunk.len();
+                        let mut b0 = [0i64; 2048];
+                        let mut b1 = [0i64; 2048];
+                        let mut b2 = [0i64; 2048];
+                        let k0s = i64_as_slice(chunk.column(g0), &mut b0)?;
+                        let k1s = i64_as_slice(chunk.column(g1), &mut b1)?;
+                        let k2s = i64_as_slice(chunk.column(g2), &mut b2)?;
+                        if is_f64 {
+                            let vals = match chunk.column(sum_col).as_f64_slice() { Some(s) => s, None => return None };
+                            for row in 0..n {
+                                let pk = ((k0s[row] - mn0) as u64) * r12
+                                    + ((k1s[row] - mn1) as u64) * r2u
+                                    + (k2s[row] - mn2) as u64;
+                                if !local.add(pk, vals[row]) { return None; }
+                            }
+                        } else {
+                            let mut vbuf = [0i64; 2048];
+                            let vals = match i64_as_slice(chunk.column(sum_col), &mut vbuf) { Some(s) => s, None => return None };
+                            for row in 0..n {
+                                let pk = ((k0s[row] - mn0) as u64) * r12
+                                    + ((k1s[row] - mn1) as u64) * r2u
+                                    + (k2s[row] - mn2) as u64;
+                                if !local.add(pk, vals[row] as f64) { return None; }
+                            }
+                        }
+                    }
+                    Some(local)
+                }).collect();
+
+                if local_tables.iter().all(|t| t.is_some()) {
+                    let sum_map: Option<AHashMap<u64, f64>> = local_tables.into_iter()
+                        .try_fold(AHashMap::with_capacity(40_000), |mut a, t| {
+                            let t = t?;
+                            for i in 0..OA_SZ {
+                                if t.keys[i] != u64::MAX {
+                                    *a.entry(t.keys[i]).or_insert(0.0) += t.sums[i];
+                                }
+                            }
+                            Some(a)
+                        });
+                    if let Some(sum_map) = sum_map {
+                        let mut out_columns = Vec::new();
+                        let mut out_types = Vec::new();
+                        for &gi_col in &sel.group_by_indices {
+                            let (name, dt) = &sel.table_schema[gi_col];
+                            out_columns.push(name.clone());
+                            out_types.push(*dt);
+                        }
+                        for (_, name, dt) in &sel.aggregates {
+                            out_columns.push(name.clone());
+                            out_types.push(*dt);
+                        }
+                        let mut rows: Vec<Vec<Value>> = Vec::with_capacity(sum_map.len());
+                        for (&pk, &sumv) in sum_map.iter() {
+                            let k0 = (pk / r12) as i64 + mn0;
+                            let k1 = ((pk % r12) / r2u) as i64 + mn1;
+                            let k2 = (pk % r2u) as i64 + mn2;
+                            rows.push(vec![Value::Int(k0), Value::Int(k1), Value::Int(k2), Value::Float(sumv)]);
+                        }
+                        rows.sort_by(|a, b| {
+                            for i in 0..3usize {
+                                let cmp = match (&a[i], &b[i]) {
+                                    (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                                    _ => std::cmp::Ordering::Equal,
+                                };
+                                if cmp != std::cmp::Ordering::Equal { return cmp; }
+                            }
+                            std::cmp::Ordering::Equal
+                        });
+                        if let Some(hav) = &sel.having {
+                            rows.retain(|row| eval_having(hav, row, 3));
+                        }
+                        return Some(QueryResult { columns: out_columns, types: out_types, rows });
+                    }
+                }
+            }
+
             // General multi-agg path with packed u64 key
-            let mut group_map: AHashMap<u64, usize> = AHashMap::new();
-            let mut group_keys: Vec<u64> = Vec::new();
-            let mut hm_accum: Vec<f64> = Vec::new();
+            let initial_capacity = 65_536.min(total_groups.max(1));
+            let mut group_map: AHashMap<u64, usize> = AHashMap::with_capacity(initial_capacity);
+            let mut group_keys: Vec<u64> = Vec::with_capacity(initial_capacity);
+            let mut hm_accum: Vec<f64> = Vec::with_capacity(initial_capacity * slots_per_group);
 
             for chunk in chunks.iter() {
                 let n = chunk.len();
@@ -3530,43 +3658,90 @@ impl Database {
                 }
             }
         } else {
-            // Parallel 2-key: per-thread heaps then merge. For 2-key the column memory
-            // footprint is already 3 columns, and rayon speedup outweighs threshold loss.
-            let thread_heaps: Vec<Option<BinaryHeap<HeapEntry>>> = chunks.par_iter().enumerate().map(|(ci, chunk)| {
-                use crate::storage::columnar::encoding::bitpack::unpack_value;
-                let sk0_f64 = chunk.column(col0).as_f64_slice();
-                let sk0_i64 = if sk0_f64.is_none() { chunk.column(col0).as_i64_slice() } else { None };
-                let sk0_packed = if sk0_f64.is_none() && sk0_i64.is_none() { chunk.column(col0).as_packed_int() } else { None };
-                let sk1_f64 = chunk.column(col1).as_f64_slice();
-                let sk1_i64 = if sk1_f64.is_none() { chunk.column(col1).as_i64_slice() } else { None };
-                let sk1_packed = if sk1_f64.is_none() && sk1_i64.is_none() { chunk.column(col1).as_packed_int() } else { None };
-                if sk0_f64.is_none() && sk0_i64.is_none() && sk0_packed.is_none() { return None; }
-                if sk1_f64.is_none() && sk1_i64.is_none() && sk1_packed.is_none() { return None; }
-                let n = chunk.len();
+            // Parallel 2-key: sequential blocks (same pattern as 1-key) — 16 tasks instead of
+            // 4884. Threshold propagates within each block; fewer allocations; faster merge.
+            use crate::storage::columnar::encoding::bitpack::unpack_value;
+            let n_tasks = rayon::current_num_threads().max(1);
+            let chunks_per_task = (chunks.len() + n_tasks - 1) / n_tasks;
+
+            let thread_heaps: Vec<Option<BinaryHeap<HeapEntry>>> = (0..n_tasks).into_par_iter().map(|task_id| {
+                let start = task_id * chunks_per_task;
+                let end = (start + chunks_per_task).min(chunks.len());
+                if start >= end { return Some(BinaryHeap::new()); }
+
                 let mut local_heap: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(need + 1);
-                for row in 0..n {
-                    let k0 = if let Some(s) = sk0_f64 { s[row] }
-                             else if let Some(s) = sk0_i64 { s[row] as f64 }
-                             else if let Some((d, bw, base, _)) = sk0_packed {
-                                 (unpack_value(d, row as u64, bw) as i64 + base) as f64
-                             } else { return None; };
-                    let k1 = if let Some(s) = sk1_f64 { s[row] }
-                             else if let Some(s) = sk1_i64 { s[row] as f64 }
-                             else if let Some((d, bw, base, _)) = sk1_packed {
-                                 (unpack_value(d, row as u64, bw) as i64 + base) as f64
-                             } else { return None; };
-                    let key = (f64_to_sort_key(k0, desc0) as u128) << 64
-                            | f64_to_sort_key(k1, desc1) as u128;
-                    let entry = HeapEntry { key, ci: ci as u32, ri: row as u32 };
-                    if local_heap.len() < need {
-                        local_heap.push(entry);
-                    } else if entry.key < local_heap.peek().unwrap().key {
-                        local_heap.pop();
-                        local_heap.push(entry);
+                let mut local_thresh = u128::MAX;
+
+                for ci in start..end {
+                    let chunk = &chunks[ci];
+                    let n = chunk.len();
+                    let ci32 = ci as u32;
+
+                    let sk0_f64 = chunk.column(col0).as_f64_slice();
+                    let sk0_i64 = if sk0_f64.is_none() { chunk.column(col0).as_i64_slice() } else { None };
+                    let sk0_packed = if sk0_f64.is_none() && sk0_i64.is_none() { chunk.column(col0).as_packed_int() } else { None };
+                    let sk1_f64 = chunk.column(col1).as_f64_slice();
+                    let sk1_i64 = if sk1_f64.is_none() { chunk.column(col1).as_i64_slice() } else { None };
+                    let sk1_packed = if sk1_f64.is_none() && sk1_i64.is_none() { chunk.column(col1).as_packed_int() } else { None };
+                    if sk0_f64.is_none() && sk0_i64.is_none() && sk0_packed.is_none() { return None; }
+                    if sk1_f64.is_none() && sk1_i64.is_none() && sk1_packed.is_none() { return None; }
+
+                    // Batch-decode PackedInt bw=2 (4 values/byte) to avoid per-row unpack_value.
+                    let mut dec0 = [0.0f64; 2048];
+                    let mut dec1 = [0.0f64; 2048];
+                    let use_dec0 = if let Some((d, 2, base, _)) = sk0_packed {
+                        let nb = n / 4;
+                        for bi in 0..nb {
+                            let byte = d[bi] as i64;
+                            dec0[bi*4  ] = ((byte >> 0) & 3 + base) as f64;
+                            dec0[bi*4+1] = ((byte >> 2) & 3 + base) as f64;
+                            dec0[bi*4+2] = ((byte >> 4) & 3 + base) as f64;
+                            dec0[bi*4+3] = ((byte >> 6) & 3 + base) as f64;
+                        }
+                        for i in (nb*4)..n { dec0[i] = (unpack_value(d, i as u64, 2) as i64 + base) as f64; }
+                        true
+                    } else { false };
+                    let use_dec1 = if let Some((d, 2, base, _)) = sk1_packed {
+                        let nb = n / 4;
+                        for bi in 0..nb {
+                            let byte = d[bi] as i64;
+                            dec1[bi*4  ] = ((byte >> 0) & 3 + base) as f64;
+                            dec1[bi*4+1] = ((byte >> 2) & 3 + base) as f64;
+                            dec1[bi*4+2] = ((byte >> 4) & 3 + base) as f64;
+                            dec1[bi*4+3] = ((byte >> 6) & 3 + base) as f64;
+                        }
+                        for i in (nb*4)..n { dec1[i] = (unpack_value(d, i as u64, 2) as i64 + base) as f64; }
+                        true
+                    } else { false };
+
+                    for row in 0..n {
+                        let k0 = if use_dec0 { dec0[row] }
+                                 else if let Some(s) = sk0_f64 { s[row] }
+                                 else if let Some(s) = sk0_i64 { s[row] as f64 }
+                                 else if let Some((d, bw, base, _)) = sk0_packed {
+                                     (unpack_value(d, row as u64, bw) as i64 + base) as f64
+                                 } else { return None; };
+                        let k1 = if use_dec1 { dec1[row] }
+                                 else if let Some(s) = sk1_f64 { s[row] }
+                                 else if let Some(s) = sk1_i64 { s[row] as f64 }
+                                 else if let Some((d, bw, base, _)) = sk1_packed {
+                                     (unpack_value(d, row as u64, bw) as i64 + base) as f64
+                                 } else { return None; };
+                        let key = (f64_to_sort_key(k0, desc0) as u128) << 64
+                                | f64_to_sort_key(k1, desc1) as u128;
+                        if local_heap.len() < need {
+                            local_heap.push(HeapEntry { key, ci: ci32, ri: row as u32 });
+                            if local_heap.len() == need { local_thresh = local_heap.peek().unwrap().key; }
+                        } else if key < local_thresh {
+                            local_heap.pop();
+                            local_heap.push(HeapEntry { key, ci: ci32, ri: row as u32 });
+                            local_thresh = local_heap.peek().unwrap().key;
+                        }
                     }
                 }
                 Some(local_heap)
             }).collect();
+
             for th in thread_heaps {
                 match th {
                     None => return None,
@@ -3811,17 +3986,25 @@ impl Database {
                 };
 
                 if let Some((col_min, range)) = bitset_result {
-                    let mut bitset = vec![0u64; (range + 63) / 64];
-                    for chunk in &chunks {
-                        let mut buf = [0i64; 2048];
-                        if let Some(s) = i64_as_slice(chunk.column(col_idx), &mut buf) {
-                            for &v in &s[..chunk.len()] {
-                                let idx = (v - col_min) as usize;
-                                bitset[idx >> 6] |= 1u64 << (idx & 63);
+                    use rayon::prelude::*;
+                    let nbits = (range + 63) / 64;
+                    let merged = chunks.par_iter().fold(
+                        || vec![0u64; nbits],
+                        |mut local, chunk| {
+                            let mut buf = [0i64; 2048];
+                            if let Some(s) = i64_as_slice(chunk.column(col_idx), &mut buf) {
+                                for &v in &s[..chunk.len()] {
+                                    let idx = (v - col_min) as usize;
+                                    local[idx >> 6] |= 1u64 << (idx & 63);
+                                }
                             }
-                        }
-                    }
-                    Value::Int(bitset.iter().map(|w| w.count_ones() as i64).sum())
+                            local
+                        },
+                    ).reduce(
+                        || vec![0u64; nbits],
+                        |mut a, b| { for i in 0..nbits { a[i] |= b[i]; } a },
+                    );
+                    Value::Int(merged.iter().map(|w| w.count_ones() as i64).sum())
                 } else {
                     let mut set: AHashSet<i64> = AHashSet::new();
                     for chunk in &chunks {
@@ -3906,6 +4089,14 @@ impl Database {
         let chunks = cached_arc.clone();
         let total_rows: usize = chunks.iter().map(|c| c.len()).sum();
 
+        let mut proj_cols: Vec<usize> = Vec::with_capacity(sel.projections.len());
+        for (expr, _, _) in &sel.projections {
+            match expr {
+                Expression::ColumnRef(c) => proj_cols.push(*c),
+                _ => return None,
+            }
+        }
+
         let mut out_columns: Vec<String> = Vec::new();
         let mut out_types: Vec<DataType> = Vec::new();
         for (_, name, dt) in &sel.projections {
@@ -3935,10 +4126,8 @@ impl Database {
                 let n = chunk.len();
                 for row in 0..n {
                     let mut out_row: Vec<Value> = Vec::with_capacity(n_proj + n_win);
-                    for (expr, _, _) in &sel.projections {
-                        if let Expression::ColumnRef(c) = expr {
-                            out_row.push(chunk.column(*c).get_value(row));
-                        }
+                    for &c in &proj_cols {
+                        out_row.push(chunk.column(c).get_value(row));
                     }
                     for (wi, ws) in sel.windows.iter().enumerate() {
                         let wv = match &ws.kind {
@@ -4028,7 +4217,7 @@ impl Database {
                         let n = chunk.len();
                         let Some(amts) = chunk.column(order_col).as_f64_slice() else { continue; };
                         for ri in 0..n {
-                            let key = f64_key(amts[ri], order_desc);
+                            let key = f64_key(unsafe { *amts.get_unchecked(ri) }, order_desc);
                             if key < thresh {
                                 heap.push(HE { key, ci: ci as u32, ri: ri as u32 });
                                 if heap.len() >= k {
@@ -4059,10 +4248,8 @@ impl Database {
                     if h.key != prev_key { rank = (pos + 1) as i64; prev_key = h.key; }
                     let chunk = &chunks[h.ci as usize];
                     let mut row = Vec::with_capacity(n_proj + 1);
-                    for (expr, _, _) in &sel.projections {
-                        if let Expression::ColumnRef(c) = expr {
-                            row.push(chunk.column(*c).get_value(h.ri as usize));
-                        }
+                    for &c in &proj_cols {
+                        row.push(chunk.column(c).get_value(h.ri as usize));
                     }
                     row.push(Value::Int(rank));
                     rows.push(row);
@@ -4106,20 +4293,27 @@ impl Database {
                     if start >= end { return vec![BinaryHeap::new(); part_range]; }
                     let mut part_heaps: Vec<BinaryHeap<HE>> = vec![BinaryHeap::with_capacity(k_per + 1); part_range];
                     let mut thresholds: Vec<u64> = vec![u64::MAX; part_range];
-                    for ci in start..end {
-                        let chunk = &chunks[ci];
-                        let n = chunk.len();
-                        let Some(amts) = chunk.column(order_col).as_f64_slice() else { continue; };
-                        let mut buf_p = [0i64; 2048];
-                        let pv_slice: Vec<usize> = if has_part {
-                            let Some(ps) = i64_as_slice(chunk.column(pc), &mut buf_p) else { continue; };
-                            (0..n).map(|i| (ps[i] - part_min) as usize).collect()
-                        } else { vec![0usize; n] };
-                        for ri in 0..n {
-                            let pv = pv_slice[ri];
-                            if pv >= part_range { continue; }
-                            let key = f64_key(amts[ri], order_desc);
-                            if key < thresholds[pv] {
+                        for ci in start..end {
+                            let chunk = &chunks[ci];
+                            let n = chunk.len();
+                            let Some(amts) = chunk.column(order_col).as_f64_slice() else { continue; };
+                            let mut buf_p = [0i64; 2048];
+                            let pv_slice: Option<&[i64]> = if has_part {
+                                match i64_as_slice(chunk.column(pc), &mut buf_p) {
+                                    Some(s) => Some(s),
+                                    None => continue,
+                                }
+                            } else {
+                                None
+                            };
+                            for ri in 0..n {
+                                let pv = match pv_slice {
+                                    Some(s) => (s[ri] - part_min) as usize,
+                                    None => 0,
+                                };
+                                if pv >= part_range { continue; }
+                                let key = f64_key(unsafe { *amts.get_unchecked(ri) }, order_desc);
+                                if key < thresholds[pv] {
                                 part_heaps[pv].push(HE { key, ci: ci as u32, ri: ri as u32 });
                                 if part_heaps[pv].len() >= k_per {
                                     thresholds[pv] = part_heaps[pv].peek().map_or(u64::MAX, |h| h.key);
@@ -4151,10 +4345,8 @@ impl Database {
                         if all_rows.len() >= out_limit { break; }
                         let chunk = &chunks[h.ci as usize];
                         let mut row = Vec::with_capacity(n_proj + 1);
-                        for (expr, _, _) in &sel.projections {
-                            if let Expression::ColumnRef(c) = expr {
-                                row.push(chunk.column(*c).get_value(h.ri as usize));
-                            }
+                        for &c in &proj_cols {
+                            row.push(chunk.column(c).get_value(h.ri as usize));
                         }
                         row.push(Value::Int((rn + 1) as i64));
                         all_rows.push(row);
@@ -4352,6 +4544,20 @@ impl Database {
             }
         }
 
+        // Precompute valid-key bitset for no-GB COUNT probes: 1 bit/user vs 24 bytes in right_vec.
+        // 10,000 users → 157 u64s = 1.25 KB → always L1 resident, eliminates cache pressure.
+        let valid_bitset: Vec<u64> = if use_dense_key && right_gb_col.is_none() && right_pred.is_some() {
+            let nbits = (key_range_r + 63) / 64;
+            let mut bits = vec![0u64; nbits];
+            for i in 0..key_range_r {
+                let (present, _, filter_val) = right_vec[i];
+                if present && check_right(&right_pred, filter_val) {
+                    bits[i >> 6] |= 1u64 << (i & 63);
+                }
+            }
+            bits
+        } else { vec![] };
+
         // Determine which left-table columns we need for aggregates
         let mut left_needed: Vec<usize> = vec![left_key_col];
         if let Some(ref lf) = left_filter {
@@ -4407,6 +4613,66 @@ impl Database {
             let na = n_agg;
             let lkc = left_key_col;
 
+            let count_only = sel.aggregates.iter().all(|(agg, _, _)| matches!(agg, AggregateExpr::Count | AggregateExpr::CountColumn(_)));
+
+            if count_only {
+                let thread_counts: Vec<Vec<u32>> = (0usize..n_threads).into_par_iter().map(|tid| {
+                    let start = tid * csz;
+                    let end = (start + csz).min(nc);
+                    let mut local = vec![0u32; gr];
+                    for chunk in &left_chunks[start..end] {
+                        let n = chunk.len();
+                        let mask: Option<([u8; 2048], usize)> = if let Some(ref lf) = left_filter_par {
+                            match eval_pred_mask(lf, chunk) { Some(m) => Some(m), None => continue, }
+                        } else { None };
+                        let mut key_buf = [0i64; 2048];
+                        let keys = match i64_as_slice(chunk.column(lkc), &mut key_buf) {
+                            Some(s) => s, None => continue,
+                        };
+                        for row in 0..n {
+                            if mask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
+                            let i = (keys[row] - km) as usize;
+                            if i >= gl.len() { continue; }
+                            let g = unsafe { *gl.get_unchecked(i) };
+                            if g == i64::MIN { continue; }
+                            local[(g - gm) as usize] += 1;
+                        }
+                    }
+                    local
+                }).collect();
+
+                let mut merged_counts = vec![0u32; gr];
+                for tc in thread_counts {
+                    for i in 0..gr { merged_counts[i] += tc[i]; }
+                }
+
+                let mut out_columns = Vec::new();
+                let mut out_types = Vec::new();
+                for &gi_col in &sel.group_by_indices {
+                    let (name, dt) = &sel.table_schema[gi_col];
+                    out_columns.push(name.clone());
+                    out_types.push(*dt);
+                }
+                for (_, name, dt) in &sel.aggregates {
+                    out_columns.push(name.clone());
+                    out_types.push(*dt);
+                }
+
+                let mut rows: Vec<Vec<Value>> = Vec::new();
+                for gi in 0..gr {
+                    let cnt = merged_counts[gi];
+                    if cnt == 0 { continue; }
+                    let g = gb_lookup[gi];
+                    if g == i64::MIN { continue; }
+                    rows.push(vec![Value::Int(g), Value::Int(cnt as i64)]);
+                }
+                rows.sort_by(|a, b| match (&a[0], &b[0]) {
+                    (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                    _ => std::cmp::Ordering::Equal,
+                });
+                return Some(QueryResult { columns: out_columns, types: out_types, rows });
+            }
+
             let thread_accs: Vec<(Vec<f64>, Vec<f64>, Vec<u32>)> =
                 (0usize..n_threads).into_par_iter().map(|tid| {
                     let start = tid * csz;
@@ -4423,58 +4689,120 @@ impl Database {
                         let keys = match i64_as_slice(chunk.column(lkc), &mut key_buf) {
                             Some(s) => s, None => continue,
                         };
-                        // Load agg values into per-agg f64 vecs
-                        let mut agg_f64: Vec<Vec<f64>> = agg_ops.iter().map(|&(kind, col)| {
-                            if kind == 0 { return vec![]; }
+                        // Direct f64 pointers into chunk column data — zero copy for f64 cols.
+                        // Safety: chunk lives for this entire loop body; pointers are valid until
+                        // we move past this chunk iteration. owned_f64 keeps i64-converted data alive.
+                        const MAX_NA: usize = 8;
+                        let mut agg_ptrs = [std::ptr::null::<f64>(); MAX_NA];
+                        let mut owned_f64: Vec<Vec<f64>> = Vec::new();
+                        for (ai, &(kind, col)) in agg_ops.iter().enumerate() {
+                            if kind == 0 { continue; }
                             let cv = chunk.column(col);
                             if let Some(s) = cv.as_f64_slice() {
-                                return s[..n].to_vec();
+                                agg_ptrs[ai] = s.as_ptr();
+                            } else {
+                                let mut ibuf = [0i64; 2048];
+                                if let Some(s) = i64_as_slice(cv, &mut ibuf) {
+                                    let owned: Vec<f64> = s[..n].iter().map(|&v| v as f64).collect();
+                                    agg_ptrs[ai] = owned.as_ptr();
+                                    owned_f64.push(owned);
+                                }
                             }
-                            let mut ibuf = [0i64; 2048];
-                            if let Some(s) = i64_as_slice(cv, &mut ibuf) {
-                                s[..n].iter().map(|&v| v as f64).collect()
-                            } else { vec![] }
-                        }).collect();
+                        }
 
-                        // 4-row unrolled probe into gb_lookup
+                        // 4-row unrolled probe into gb_lookup.
+                        // Specialized path for the common 2-agg no-mask case (e.g. COUNT+AVG):
+                        // eliminates the dynamic inner agg_ops loop and Option unwrap per row.
                         let mut row = 0usize;
-                        while row + 4 <= n {
-                            let i0 = (unsafe { *keys.get_unchecked(row  ) } - km) as usize;
-                            let i1 = (unsafe { *keys.get_unchecked(row+1) } - km) as usize;
-                            let i2 = (unsafe { *keys.get_unchecked(row+2) } - km) as usize;
-                            let i3 = (unsafe { *keys.get_unchecked(row+3) } - km) as usize;
-                            let (g0, g1, g2, g3) = unsafe {(
-                                *gl.get_unchecked(i0), *gl.get_unchecked(i1),
-                                *gl.get_unchecked(i2), *gl.get_unchecked(i3),
-                            )};
-                            for (dr, g) in [(0, g0), (1, g1), (2, g2), (3, g3)] {
-                                if g != i64::MIN && mask.as_ref().map_or(true, |(m, _)| m[row + dr] != 0) {
-                                    let gi = (g - gm) as usize;
-                                    fgc[gi] += 1;
-                                    for (ai, &(kind, _)) in agg_ops.iter().enumerate() {
-                                        match kind {
-                                            0 => fc[gi * na + ai] += 1.0,
-                                            1 => fs[gi * na + ai] += agg_f64[ai][row + dr],
-                                            _ => { fs[gi * na + ai] += agg_f64[ai][row + dr]; fc[gi * na + ai] += 1.0; }
+                        if na == 2 && mask.is_none()
+                            && agg_ops[0].0 == 0
+                            && (agg_ops[1].0 == 1 || agg_ops[1].0 == 2)
+                            && !agg_ptrs[1].is_null()
+                        {
+                            let agg_ptr = agg_ptrs[1];
+                            macro_rules! accum2 {
+                                ($g:expr, $r:expr) => {
+                                    if $g != i64::MIN {
+                                        let gi = ($g - gm) as usize;
+                                        unsafe {
+                                            *fgc.get_unchecked_mut(gi) += 1;
+                                            *fc.get_unchecked_mut(gi * 2    ) += 1.0;
+                                            *fs.get_unchecked_mut(gi * 2 + 1) += *agg_ptr.add($r);
+                                            *fc.get_unchecked_mut(gi * 2 + 1) += 1.0;
                                         }
                                     }
                                 }
                             }
-                            row += 4;
-                        }
-                        for row in row..n {
-                            if mask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
-                            let i = (keys[row] - km) as usize;
-                            if i >= gl.len() { continue; }
-                            let g = unsafe { *gl.get_unchecked(i) };
-                            if g == i64::MIN { continue; }
-                            let gi = (g - gm) as usize;
-                            fgc[gi] += 1;
-                            for (ai, &(kind, _)) in agg_ops.iter().enumerate() {
-                                match kind {
-                                    0 => fc[gi * na + ai] += 1.0,
-                                    1 => fs[gi * na + ai] += agg_f64[ai][row],
-                                    _ => { fs[gi * na + ai] += agg_f64[ai][row]; fc[gi * na + ai] += 1.0; }
+                            while row + 4 <= n {
+                                let i0 = (unsafe { *keys.get_unchecked(row  ) } - km) as usize;
+                                let i1 = (unsafe { *keys.get_unchecked(row+1) } - km) as usize;
+                                let i2 = (unsafe { *keys.get_unchecked(row+2) } - km) as usize;
+                                let i3 = (unsafe { *keys.get_unchecked(row+3) } - km) as usize;
+                                let g0 = unsafe { *gl.get_unchecked(i0) };
+                                let g1 = unsafe { *gl.get_unchecked(i1) };
+                                let g2 = unsafe { *gl.get_unchecked(i2) };
+                                let g3 = unsafe { *gl.get_unchecked(i3) };
+                                accum2!(g0, row    );
+                                accum2!(g1, row + 1);
+                                accum2!(g2, row + 2);
+                                accum2!(g3, row + 3);
+                                row += 4;
+                            }
+                            for r in row..n {
+                                let i = (unsafe { *keys.get_unchecked(r) } - km) as usize;
+                                if i >= gl.len() { continue; }
+                                let g = unsafe { *gl.get_unchecked(i) };
+                                accum2!(g, r);
+                            }
+                        } else {
+                            while row + 4 <= n {
+                                let i0 = (unsafe { *keys.get_unchecked(row  ) } - km) as usize;
+                                let i1 = (unsafe { *keys.get_unchecked(row+1) } - km) as usize;
+                                let i2 = (unsafe { *keys.get_unchecked(row+2) } - km) as usize;
+                                let i3 = (unsafe { *keys.get_unchecked(row+3) } - km) as usize;
+                                let (g0, g1, g2, g3) = unsafe {(
+                                    *gl.get_unchecked(i0), *gl.get_unchecked(i1),
+                                    *gl.get_unchecked(i2), *gl.get_unchecked(i3),
+                                )};
+                                for (dr, g) in [(0, g0), (1, g1), (2, g2), (3, g3)] {
+                                    if g != i64::MIN && mask.as_ref().map_or(true, |(m, _)| m[row + dr] != 0) {
+                                        let gi = (g - gm) as usize;
+                                        fgc[gi] += 1;
+                                        for (ai, &(kind, _)) in agg_ops.iter().enumerate() {
+                                            let ptr = agg_ptrs[ai];
+                                            match kind {
+                                                0 => fc[gi * na + ai] += 1.0,
+                                                1 => fs[gi * na + ai] += unsafe { *ptr.add(row + dr) },
+                                                _ => {
+                                                    let v = unsafe { *ptr.add(row + dr) };
+                                                    fs[gi * na + ai] += v;
+                                                    fc[gi * na + ai] += 1.0;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                row += 4;
+                            }
+                            for row in row..n {
+                                if mask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
+                                let i = (keys[row] - km) as usize;
+                                if i >= gl.len() { continue; }
+                                let g = unsafe { *gl.get_unchecked(i) };
+                                if g == i64::MIN { continue; }
+                                let gi = (g - gm) as usize;
+                                fgc[gi] += 1;
+                                for (ai, &(kind, _)) in agg_ops.iter().enumerate() {
+                                    let ptr = agg_ptrs[ai];
+                                    match kind {
+                                        0 => fc[gi * na + ai] += 1.0,
+                                        1 => fs[gi * na + ai] += unsafe { *ptr.add(row) },
+                                        _ => {
+                                            let v = unsafe { *ptr.add(row) };
+                                            fs[gi * na + ai] += v;
+                                            fc[gi * na + ai] += 1.0;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -4500,36 +4828,65 @@ impl Database {
                 let n_threads = rayon::current_num_threads().max(1);
                 let nc = left_chunks.len();
                 let csz = (nc + n_threads - 1) / n_threads;
-                let rv = &right_vec[..];
                 let km = key_min_r;
                 let kr = key_range_r;
                 let lkc = left_key_col;
-                let rp = &right_pred;
-                let total_count: u64 = (0usize..n_threads).into_par_iter().map(|tid| {
-                    let start = tid * csz;
-                    let end = (start + csz).min(nc);
-                    let mut local_count = 0u64;
-                    for chunk in &left_chunks[start..end] {
-                        let n = chunk.len();
-                        let mask: Option<([u8; 2048], usize)> = if let Some(ref lf) = left_filter_par2 {
-                            match eval_pred_mask(lf, chunk) { Some(m) => Some(m), None => continue, }
-                        } else { None };
-                        let mut key_buf = [0i64; 2048];
-                        let keys = match i64_as_slice(chunk.column(lkc), &mut key_buf) {
-                            Some(s) => s, None => continue,
-                        };
-                        for row in 0..n {
-                            if mask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
-                            let idx = (keys[row] - km) as usize;
-                            if idx >= kr { continue; }
-                            let (present, _, filter_val) = unsafe { *rv.get_unchecked(idx) };
-                            if !present { continue; }
-                            if !check_right(rp, filter_val) { continue; }
-                            local_count += 1;
+                let total_count: u64 = if !valid_bitset.is_empty() {
+                    // Fast path: 1.25KB bitset (L1 resident) replaces 240KB right_vec probe.
+                    // Combines present + right_pred into one bit-test — no branch per probe.
+                    let vb = &valid_bitset[..];
+                    (0usize..n_threads).into_par_iter().map(|tid| {
+                        let start = tid * csz;
+                        let end = (start + csz).min(nc);
+                        let mut local_count = 0u64;
+                        for chunk in &left_chunks[start..end] {
+                            let n = chunk.len();
+                            let mask: Option<([u8; 2048], usize)> = if let Some(ref lf) = left_filter_par2 {
+                                match eval_pred_mask(lf, chunk) { Some(m) => Some(m), None => continue, }
+                            } else { None };
+                            let mut key_buf = [0i64; 2048];
+                            let keys = match i64_as_slice(chunk.column(lkc), &mut key_buf) {
+                                Some(s) => s, None => continue,
+                            };
+                            for row in 0..n {
+                                if mask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
+                                let idx = (keys[row] - km) as usize;
+                                if idx >= kr { continue; }
+                                let word = unsafe { *vb.get_unchecked(idx >> 6) };
+                                local_count += (word >> (idx & 63)) & 1;
+                            }
                         }
-                    }
-                    local_count
-                }).sum();
+                        local_count
+                    }).sum()
+                } else {
+                    let rv = &right_vec[..];
+                    let rp = &right_pred;
+                    (0usize..n_threads).into_par_iter().map(|tid| {
+                        let start = tid * csz;
+                        let end = (start + csz).min(nc);
+                        let mut local_count = 0u64;
+                        for chunk in &left_chunks[start..end] {
+                            let n = chunk.len();
+                            let mask: Option<([u8; 2048], usize)> = if let Some(ref lf) = left_filter_par2 {
+                                match eval_pred_mask(lf, chunk) { Some(m) => Some(m), None => continue, }
+                            } else { None };
+                            let mut key_buf = [0i64; 2048];
+                            let keys = match i64_as_slice(chunk.column(lkc), &mut key_buf) {
+                                Some(s) => s, None => continue,
+                            };
+                            for row in 0..n {
+                                if mask.as_ref().map_or(false, |(m, _)| m[row] == 0) { continue; }
+                                let idx = (keys[row] - km) as usize;
+                                if idx >= kr { continue; }
+                                let (present, _, filter_val) = unsafe { *rv.get_unchecked(idx) };
+                                if !present { continue; }
+                                if !check_right(rp, filter_val) { continue; }
+                                local_count += 1;
+                            }
+                        }
+                        local_count
+                    }).sum()
+                };
                 for ai in 0..n_agg { no_gb_cnt[ai] = total_count as f64; }
                 ran_parallel = true;
             }

@@ -1,4 +1,4 @@
-# TiBeAtDB Big Benchmark — 10M Events + 10K Users
+# TurBoADB Big Benchmark — 10M Events + 10K Users
 
 **Date**: 2026-xx-xx (unix 1779222847)
 **Rows**: 10000000 events (6 cols) + 10000 users (3 cols)

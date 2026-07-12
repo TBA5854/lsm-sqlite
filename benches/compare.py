@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-TiBeAtDB vs SQLite vs DuckDB vs Polars — head-to-head benchmark.
+TurBoADB vs SQLite vs DuckDB vs Polars — head-to-head benchmark.
 
 Usage:
     python benches/compare.py [--scales 1000,10000,100000,1000000] [--iterations 10] [--output bench_results]
@@ -8,7 +8,7 @@ Usage:
 Requirements:
     pip install duckdb polars
 
-TiBeAtDB is invoked via the compiled CLI:  cargo run --release -- query <db_path> "<sql>"
+TurBoADB is invoked via the compiled CLI:  cargo run --release -- query <db_path> "<sql>"
 """
 
 import argparse
@@ -223,7 +223,7 @@ class PolarsEngine:
         pass
 
 
-class TiBeAtDBEngine:
+class TurBoADBEngine:
     def __init__(self, data: list[tuple]):
         self._tmpdir = tempfile.mkdtemp(prefix="tba_bench_")
         self.db_path = os.path.join(self._tmpdir, "bench.tba")
@@ -286,7 +286,7 @@ def run_aqp_queries(engines: dict, iterations: int) -> list[dict]:
     results = []
     for qname, category, sql in AQP_QUERIES:
         row = {"query": qname, "sql": sql, "category": category}
-        for eng_name in ["tbadb"]:
+        for eng_name in ["turboADB"]:
             if eng_name not in engines:
                 continue
             eng = engines[eng_name]
@@ -383,15 +383,15 @@ def benchmark_memory(engines: dict, sql: str, iterations: int = 5) -> dict:
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
-    parser = argparse.ArgumentParser(description="TiBeAtDB comparative benchmark")
+    parser = argparse.ArgumentParser(description="TurBoADB comparative benchmark")
     parser.add_argument("--scales", default="1000,10000,100000",
                         help="Comma-separated row counts (default: 1000,10000,100000)")
     parser.add_argument("--iterations", type=int, default=5,
                         help="Benchmark iterations per query (default: 5)")
     parser.add_argument("--output", default="bench_results",
                         help="Output directory for result files (default: bench_results)")
-    parser.add_argument("--no-tbadb", action="store_true",
-                        help="Skip TiBeAtDB (useful if CLI isn't built)")
+    parser.add_argument("--no-turboADB", action="store_true",
+                        help="Skip TurBoADB (useful if CLI isn't built)")
     args = parser.parse_args()
 
     scales = [int(s.strip()) for s in args.scales.split(",")]
@@ -415,12 +415,12 @@ def main():
             engines["duckdb"] = DuckDBEngine(data)
         if HAS_POLARS:
             engines["polars"] = PolarsEngine(data)
-        # TiBeAtDB via CLI — only if CLI is available
+        # TurBoADB via CLI — only if CLI is available
         if not args.no_tbadb:
             try:
-                engines["tbadb"] = TiBeAtDBEngine(data)
+                engines["turboADB"] = TurBoADBEngine(data)
             except Exception as e:
-                print(f"WARNING: Could not set up TiBeAtDB: {e}", file=sys.stderr)
+                print(f"WARNING: Could not set up TurBoADB: {e}", file=sys.stderr)
 
         print("\n--- Standard queries ---")
         rows = run_standard_queries(engines, args.iterations)
@@ -428,9 +428,9 @@ def main():
             row["scale"] = n
             all_results["results"].append(row)
 
-        print("\n--- AQP queries (TiBeAtDB only) ---")
-        if not args.no_tbadb and "tbadb" in engines:
-            aqp_rows = run_aqp_queries({"tbadb": engines["tbadb"]}, args.iterations)
+        print("\n--- AQP queries (TurBoADB only) ---")
+        if not args.no_tbadb and "turboADB" in engines:
+            aqp_rows = run_aqp_queries({"turboADB": engines["turboADB"]}, args.iterations)
             for row in aqp_rows:
                 row["scale"] = n
                 all_results["results"].append(row)

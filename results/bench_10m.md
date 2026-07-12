@@ -1,4 +1,4 @@
-# TiBeAtDB Benchmark — 10M Rows
+# TurBoADB Benchmark — 10M Rows
 
 **Date**: 2026-05-19  
 **Rows**: 10,000,000 (5 columns: id, user_id, status, level, amount)  

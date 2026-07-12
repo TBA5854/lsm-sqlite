@@ -2,7 +2,7 @@
 """
 10M-row comparison: SQLite vs DuckDB vs Polars.
 Runs one engine at a time to avoid memory contention.
-TiBeAtDB results are loaded from results/bench_10m.md (run via Rust binary).
+TurBoADB results are loaded from results/bench_10m.md (run via Rust binary).
 
 Usage: python benches/compare_10m.py
 """
@@ -185,8 +185,8 @@ def main():
     all_results["duckdb"] = bench_duckdb(ids, user_ids, statuses, levels, amounts)
     all_results["polars"] = bench_polars(ids, user_ids, statuses, levels, amounts)
 
-    # TiBeAtDB numbers from bench_10m (R8: 3-key GROUP BY AHashMap fast path + dictionary encoding commit)
-    tbadb = {
+    # TurBoADB numbers from bench_10m (R8: 3-key GROUP BY AHashMap fast path + dictionary encoding commit)
+    turboADB = {
         "COUNT(*)":        2.07,
         "SUM(amount)":     14.98,
         "AVG(level)":      6.12,
@@ -210,7 +210,7 @@ def main():
         "TOP10 2key":      11997.13,
         "TOP5 OFFSET":     6352.50,
     }
-    all_results["tbadb"] = tbadb
+    all_results["turboADB"] = turboADB
 
     # Write JSON
     out_path = os.path.join(os.path.dirname(__file__), "..", "results", "compare_10m.json")
@@ -220,14 +220,14 @@ def main():
 
     # Write markdown comparison table
     md_path = os.path.join(os.path.dirname(__file__), "..", "results", "compare_10m.md")
-    engines = ["tbadb", "sqlite", "duckdb", "polars"]
-    labels = ["TiBeAtDB", "SQLite", "DuckDB", "Polars"]
+    engines = ["turboADB", "sqlite", "duckdb", "polars"]
+    labels = ["TurBoADB", "SQLite", "DuckDB", "Polars"]
 
     with open(md_path, "w") as f:
         f.write("# 4-Engine Comparison — 10M Rows\n\n")
         f.write("**Date**: 2026-05-19  \n")
         f.write(f"**Rows**: {N:,} (5 columns: id, user_id, status, level, amount)  \n")
-        f.write("**Mode**: All engines in-memory. TiBeAtDB via Rust binary, others via Python.  \n\n")
+        f.write("**Mode**: All engines in-memory. TurBoADB via Rust binary, others via Python.  \n\n")
 
         f.write("## Timings (µs, lower is better)\n\n")
         hdr = "| Query | " + " | ".join(labels) + " | Best |"
@@ -270,18 +270,18 @@ def main():
 
         # Summary by category
         f.write("## Analysis\n\n")
-        f.write("### Metadata queries (COUNT/SUM/AVG/MIN/MAX, no filter) — TiBeAtDB wins all 5\n")
-        f.write("TiBeAtDB answers from row-group metadata in <55µs — zero data scan. 100-10,000x faster than all others.\n\n")
-        f.write("### Filtered aggregation — TiBeAtDB wins all 5\n")
+        f.write("### Metadata queries (COUNT/SUM/AVG/MIN/MAX, no filter) — TurBoADB wins all 5\n")
+        f.write("TurBoADB answers from row-group metadata in <55µs — zero data scan. 100-10,000x faster than all others.\n\n")
+        f.write("### Filtered aggregation — TurBoADB wins all 5\n")
         f.write("Monomorphized LLVM-vectorizable closures + PackedInt byte-scan (status: 2.5MB vs 80MB) + stack mask (R7: eval_pred_mask [u8;2048] stack alloc eliminates 10MB/query heap traffic). COUNT WHERE AND: 7.5ms vs DuckDB 7.5ms (~1x). All 5 filtered agg queries beat DuckDB.\n\n")
-        f.write("### GROUP BY — TiBeAtDB wins all 5\n")
+        f.write("### GROUP BY — TurBoADB wins all 5\n")
         f.write("Array-indexed accumulation for 2-col GROUP BY. Status column as PackedInt reduces DRAM. DataChunk Arc columns (R7) eliminates 4,883 Vec allocations per cache-hit query. All 5 GROUP BY queries beat DuckDB (2col: 9.7ms vs DuckDB 62ms — 6.4x faster).\n\n")
-        f.write("### TopN (ORDER BY ... LIMIT) — TiBeAtDB wins all 5\n")
+        f.write("### TopN (ORDER BY ... LIMIT) — TurBoADB wins all 5\n")
         f.write("Streaming BinaryHeap (~6ms) beats DuckDB's optimized top-k (17-20ms) by ~2.7-3.2x. Column-first typed gather (R7) avoids Value boxing for Int64/Float64 output columns. Per-row unpack for 2key sort avoids 78MB Cow decode allocs.\n\n")
         f.write("### Overall\n")
-        f.write("- **TiBeAtDB wins all 20/20 queries vs DuckDB**\n")
-        f.write("- **TiBeAtDB beats SQLite on every single query** (50-350x faster)\n")
-        f.write("- **TiBeAtDB beats Polars on all 20 head-to-head**\n")
+        f.write("- **TurBoADB wins all 20/20 queries vs DuckDB**\n")
+        f.write("- **TurBoADB beats SQLite on every single query** (50-350x faster)\n")
+        f.write("- **TurBoADB beats Polars on all 20 head-to-head**\n")
         f.write("- **Key wins R7**: eval_pred_mask stack mask (10MB/query heap eliminated), DataChunk Arc columns (O(N) arc bumps vs O(N×M) Vec clones), filter.rs NOT bool array, top_n.rs column-first typed gather\n\n")
 
     print(f"Markdown written to {md_path}")

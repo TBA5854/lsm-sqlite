@@ -10,7 +10,7 @@ pub enum LockMode {
     Shared,
 }
 
-/// Advisory file lock for a TiBeAtDB database.
+/// Advisory file lock for a TurBoADB database.
 /// Uses a sidecar `.tba-lock` file — creating it exclusively prevents
 /// concurrent exclusive openers; deleting it on drop releases the lock.
 pub struct DatabaseLock {

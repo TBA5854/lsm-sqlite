@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Big benchmark: TiBeAtDB vs DuckDB vs Polars vs DataFusion vs chdb vs PyArrow vs pandas.
+Big benchmark: TurBoADB vs DuckDB vs Polars vs DataFusion vs chdb vs PyArrow vs pandas.
 10M-row events table + 10K-row users table for JOINs.
 Covers: simple aggs, filtered aggs, GROUP BY, HAVING, DISTINCT, TopN, JOINs, window functions, string ops.
 
 Usage: python benches/big_bench.py
-TiBeAtDB results loaded from results/bench_big.md (run: cargo run --release --bin bench_big).
+TurBoADB results loaded from results/bench_big.md (run: cargo run --release --bin bench_big).
 """
 
 import json
@@ -96,7 +96,7 @@ QUERIES = [
     ("CARD lvl between",  "SELECT COUNT(*) FROM events WHERE level BETWEEN 200 AND 400"),
     ("CARD multi-or",     "SELECT COUNT(*) FROM events WHERE status = 0 OR status = 2"),
 
-    # ── Approx functions (TiBeAtDB native) ────────────────────────────────
+    # ── Approx functions (TurBoADB native) ────────────────────────────────
     ("APPROX_CD uid",     "SELECT APPROX_COUNT_DISTINCT(user_id) FROM events"),
     ("APPROX_PCT amt",    "SELECT APPROX_PERCENTILE(amount, 0.99) FROM events"),
 ]
@@ -519,7 +519,85 @@ def bench_pyarrow(ev, users):
     return run_queries(pairs, "PyArrow")
 
 
-# ─── pandas ───────────────────────────────────────────────────────────────────
+# ─── SQLite ───────────────────────────────────────────────────────────────────
+
+def bench_sqlite(ev, users):
+    ids, user_ids, statuses, levels, amounts, cats = ev
+    uids, names, tiers = users
+
+    print("\n" + "=" * 64)
+    print("SQLite (in-memory)")
+    print("=" * 64)
+
+    import sqlite3, threading
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    conn.execute("PRAGMA journal_mode=OFF")
+    conn.execute("PRAGMA synchronous=OFF")
+    conn.execute("PRAGMA cache_size=-262144")  # 256 MB cache
+    conn.execute(CREATE_EVENTS)
+    conn.execute(CREATE_USERS)
+
+    t0 = time.perf_counter()
+    CHUNK = 50_000
+    for i in range(0, len(ids), CHUNK):
+        sl = slice(i, i + CHUNK)
+        conn.executemany("INSERT INTO events VALUES (?,?,?,?,?,?)",
+            zip(ids[sl].tolist(), user_ids[sl].tolist(), statuses[sl].tolist(),
+                levels[sl].tolist(), amounts[sl].tolist(), cats[sl].tolist()))
+    for i in range(0, len(uids), CHUNK):
+        sl = slice(i, i + CHUNK)
+        conn.executemany("INSERT INTO users VALUES (?,?,?)",
+            zip(uids[sl].tolist(), names[sl].tolist(), tiers[sl].tolist()))
+    conn.commit()
+    print(f"  Setup: {time.perf_counter()-t0:.2f}s")
+
+    TIMEOUT_S = 20  # skip queries taking longer than this
+
+    def timed_query(sql):
+        result = [None]
+        exc = [None]
+        def run():
+            try:
+                c = conn.cursor()
+                c.execute(sql)
+                c.fetchall()
+                result[0] = True
+            except Exception as e:
+                exc[0] = e
+        t = threading.Thread(target=run)
+        t0 = time.perf_counter()
+        t.start()
+        t.join(timeout=TIMEOUT_S)
+        if t.is_alive():
+            return None  # timed out → SKIP
+        if exc[0]:
+            return None
+        return (time.perf_counter() - t0) * 1e6
+
+    # warmup + time each query; skip if unsupported or too slow
+    results = {}
+    for label, sql in QUERIES:
+        if "APPROX" in label:
+            results[label] = None
+            continue
+        # warmup
+        timed_query(sql)
+        times = []
+        for _ in range(3):
+            us = timed_query(sql)
+            if us is None:
+                break
+            times.append(us)
+        if times:
+            times.sort()
+            us = times[len(times) // 2]
+            print(f"  {label:<28} {us:>10.2f} µs")
+            results[label] = us
+        else:
+            print(f"  {label:<28}       SKIP")
+            results[label] = None
+    return results
+
 
 def bench_pandas(ev, users):
     import pandas as pd
@@ -631,25 +709,25 @@ def bench_pandas(ev, users):
 
 # ─── Output ───────────────────────────────────────────────────────────────────
 
-def write_results(all_results, tbadb):
-    engines = ["tbadb", "duckdb", "polars", "datafusion", "chdb", "pyarrow", "pandas"]
-    labels  = ["TiBeAtDB", "DuckDB", "Polars", "DataFusion", "chdb", "PyArrow", "pandas"]
+def write_results(all_results, turboADB):
+    engines = ["turboADB", "duckdb", "polars", "datafusion", "chdb", "pyarrow", "sqlite"]
+    labels  = ["TurBoADB", "DuckDB", "Polars", "DataFusion", "chdb", "PyArrow", "SQLite"]
 
     os.makedirs(os.path.join(os.path.dirname(__file__), "..", "results"), exist_ok=True)
 
     json_path = os.path.join(os.path.dirname(__file__), "..", "results", "big_bench.json")
     combined = dict(all_results)
-    combined["tbadb"] = tbadb
+    combined["turboADB"] = turboADB
     with open(json_path, "w") as f:
         json.dump(combined, f, indent=2)
     print(f"\nJSON → {json_path}")
 
     md_path = os.path.join(os.path.dirname(__file__), "..", "results", "big_bench.md")
     with open(md_path, "w") as f:
-        f.write("# Big Benchmark — 7 Engines, 10M Rows\n\n")
-        f.write("**Date**: 2026-05-21  \n")
+        f.write("# Big Benchmark — 7 Engines, 10M Rows\n\n")  # TurBoADB, DuckDB, Polars, DataFusion, chdb, PyArrow, SQLite
+        f.write("**Date**: 2026-05-26  \n")
         f.write("**Rows**: 10,000,000 events (6 cols) + 10,000 users (3 cols)  \n")
-        f.write("**Mode**: All engines in-memory. TiBeAtDB via Rust binary.  \n\n")
+        f.write("**Mode**: All engines in-memory. TurBoADB via Rust binary.  \n\n")
         f.write("N/A = not supported. SKIP = runtime error.\n\n")
 
         f.write("## Timings (µs, lower is better)\n\n")
@@ -719,51 +797,51 @@ def main():
     ev    = generate_events()
     users = generate_users()
 
-    # TiBeAtDB results — updated after R32-R34 (2026-05-21)
-    tbadb = {
-        "COUNT(*)":           2.80,
-        "SUM(amount)":        68.60,
-        "AVG(level)":         49.94,
-        "MIN+MAX":            147.37,
-        "5 aggs":             264.20,
-        "COUNT WHERE eq":     2904,
-        "SUM WHERE gt":       6238,
-        "COUNT WHERE AND":    6668,
-        "AVG WHERE lt":       4647,
-        "SUM WHERE neq":      8398,
-        "GB status COUNT":    3352,
-        "GB status SUM":      7001,
-        "GB 2col COUNT":      7673,
-        "GB 2col AVG":        20295,
-        "GB filter SUM":      8426,
-        "GB 3col COUNT":      41180,
-        "GB 3col SUM":        98752,
-        "GB cat COUNT":       8709,
-        "GB cat SUM":         14231,
-        "GB cat+status":      22156,
-        "HAVING cnt>2M":      3480,
-        "HAVING sum":         14275,
-        "COUNT DISTINCT uid": 16994,
-        "COUNT DISTINCT cat": 2.89,
-        "TOP10 DESC":         3746,
-        "TOP100 DESC":        3885,
-        "TOP10 ASC":          3618,
-        "TOP10 2key":         12063,
-        "TOP5 OFFSET":        4132,
-        "JOIN COUNT":         5.23,
-        "JOIN SUM":           88.30,
-        "JOIN GB tier":       16233,
-        "JOIN filtered":      12328,
-        "JOIN 2agg":          20121,
-        "WIN rank amt":       7050,
-        "WIN rownum":         36184,
-        "WIN running sum":    167,
-        "WIN lag":            142,
-        "CARD uid<100":       3638,
-        "CARD lvl between":   4662,
-        "CARD multi-or":      4886,
-        "APPROX_CD uid":      3643,
-        "APPROX_PCT amt":     34391,
+    # TurBoADB results — updated 2026-05-26 (R36: JOIN 2agg 2-agg inline, valid-user bitset)
+    turboADB = {
+        "COUNT(*)":           2.46,
+        "SUM(amount)":        63.58,
+        "AVG(level)":         41.38,
+        "MIN+MAX":            102.53,
+        "5 aggs":             183.87,
+        "COUNT WHERE eq":     3234.06,
+        "SUM WHERE gt":       6331.22,
+        "COUNT WHERE AND":    7044.56,
+        "AVG WHERE lt":       4903.71,
+        "SUM WHERE neq":      8745.04,
+        "GB status COUNT":    3142.89,
+        "GB status SUM":      6966.31,
+        "GB 2col COUNT":      7759.10,
+        "GB 2col AVG":        21702.97,
+        "GB filter SUM":      9014.43,
+        "GB 3col COUNT":      39206.20,
+        "GB 3col SUM":        46375.60,
+        "GB cat COUNT":       8184.63,
+        "GB cat SUM":         13149.90,
+        "GB cat+status":      20317.24,
+        "HAVING cnt>2M":      2935.37,
+        "HAVING sum":         13172.97,
+        "COUNT DISTINCT uid": 7308.31,
+        "COUNT DISTINCT cat": 9.08,
+        "TOP10 DESC":         3740.23,
+        "TOP100 DESC":        3728.38,
+        "TOP10 ASC":          3504.42,
+        "TOP10 2key":         9766.43,
+        "TOP5 OFFSET":        3817.35,
+        "JOIN COUNT":         5.03,
+        "JOIN SUM":           87.32,
+        "JOIN GB tier":       9551.45,
+        "JOIN filtered":      10693.10,
+        "JOIN 2agg":          11479.26,
+        "WIN rank amt":       7035.95,
+        "WIN rownum":         30799.13,
+        "WIN running sum":    130.24,
+        "WIN lag":            115.18,
+        "CARD uid<100":       4063.61,
+        "CARD lvl between":   4434.37,
+        "CARD multi-or":      5295.03,
+        "APPROX_CD uid":      3705.44,
+        "APPROX_PCT amt":     32671.78,
     }
 
     all_results = {}
@@ -772,9 +850,9 @@ def main():
     all_results["datafusion"] = bench_datafusion(ev, users)
     all_results["chdb"]       = bench_chdb(ev, users)
     all_results["pyarrow"]    = bench_pyarrow(ev, users)
-    all_results["pandas"]     = bench_pandas(ev, users)
+    all_results["sqlite"]     = bench_sqlite(ev, users)
 
-    write_results(all_results, tbadb)
+    write_results(all_results, turboADB)
 
 
 if __name__ == "__main__":

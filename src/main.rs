@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 const BANNER: &str = r#"
-  TiBeAtDB — embedded OLAP database
+  TurBoADB — embedded OLAP database
   Type .help for commands, .quit to exit
 "#;
 
@@ -294,7 +294,7 @@ fn run_query(db: &mut Database, sql: &str) {
 }
 
 fn print_info(db: &Database) {
-    println!("=== TiBeAtDB Info ===");
+    println!("=== TurBoADB Info ===");
     for name in db.list_tables() {
         if let Some(meta) = db.table_stats(&name) {
             println!(

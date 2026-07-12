@@ -26,13 +26,13 @@ except ImportError:
     raise SystemExit(1)
 
 ENGINE_COLORS = {
-    "tbadb":  "#2563EB",   # blue
+    "turboADB":  "#2563EB",   # blue
     "duckdb": "#16A34A",   # green
     "sqlite": "#DC2626",   # red
     "polars": "#9333EA",   # purple
 }
 ENGINE_LABELS = {
-    "tbadb":  "TiBeAtDB",
+    "turboADB":  "TurBoADB",
     "duckdb": "DuckDB",
     "sqlite": "SQLite",
     "polars": "Polars",

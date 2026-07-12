@@ -8,7 +8,7 @@
 5. GROUP BY: split per-op accumulation loops
 6. TopN re-enabled for ASC + multi-key sort orders
 
-## TiBeAtDB Before → After
+## TurBoADB Before → After
 
 | Query | Before (µs) | After (µs) | Speedup |
 |---|---:|---:|---:|
@@ -39,18 +39,18 @@
 
 | Engine | Wins Before | Wins After |
 |---|---:|---:|
-| TiBeAtDB | 6 | 10 |
+| TurBoADB | 6 | 10 |
 | DuckDB | 14 | 10 |
 | SQLite | 0 | 0 |
 | Polars | 0 | 0 |
 
-## New wins for TiBeAtDB
+## New wins for TurBoADB
 - TOP10 DESC (8.0ms vs DuckDB 9.7ms)
 - TOP100 DESC (8.4ms vs DuckDB 8.6ms)
 - TOP10 ASC (7.8ms vs DuckDB 9.4ms)
 - TOP5 OFFSET (8.1ms vs DuckDB 9.3ms)
 
 ## Remaining gaps vs DuckDB
-- Filtered aggs: TiBeAtDB 7-13ms vs DuckDB 4-7ms (~2x)
-- GROUP BY SUM: TiBeAtDB 16.7ms vs DuckDB 7.2ms (~2.3x)
-- GROUP BY filter SUM: TiBeAtDB 22.1ms vs DuckDB 8.7ms (~2.5x)
+- Filtered aggs: TurBoADB 7-13ms vs DuckDB 4-7ms (~2x)
+- GROUP BY SUM: TurBoADB 16.7ms vs DuckDB 7.2ms (~2.3x)
+- GROUP BY filter SUM: TurBoADB 22.1ms vs DuckDB 8.7ms (~2.5x)

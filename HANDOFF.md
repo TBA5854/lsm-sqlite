@@ -1,4 +1,4 @@
-# TiBeAtDB — Performance Optimization Handoff
+# TurBoADB — Performance Optimization Handoff
 
 **Branch**: `perf-profile`  
 **Date**: 2025-05-18  
@@ -152,8 +152,8 @@ cargo bench --bench e2e_sql
 ```
 The criterion results in `bench_results/e2e_sql.txt` are from before the latest shortcuts. Need a fresh run.
 
-### 4. Run 4-engine comparison with TiBeAtDB included
-The `results/results.json` only has SQLite/DuckDB/Polars at 1K scale — TiBeAtDB was not integrated. The compare.py script calls TiBeAtDB via CLI subprocess. Need to verify the CLI path works and run at larger scales (10K, 100K, 1M).
+### 4. Run 4-engine comparison with TurBoADB included
+The `results/results.json` only has SQLite/DuckDB/Polars at 1K scale — TurBoADB was not integrated. The compare.py script calls TurBoADB via CLI subprocess. Need to verify the CLI path works and run at larger scales (10K, 100K, 1M).
 
 ### 5. Commit the work
 `src/database.rs` and many new files are untracked. A large commit (or split into logical commits) is needed.

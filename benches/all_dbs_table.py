@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Full 4-engine comparison table: TiBeAtDB vs SQLite vs DuckDB vs Polars.
+Full 4-engine comparison table: TurBoADB vs SQLite vs DuckDB vs Polars.
 
-TiBeAtDB times come from criterion bench results (results/e2e_sql_extended.txt).
+TurBoADB times come from criterion bench results (results/e2e_sql_extended.txt).
 SQLite / DuckDB / Polars are measured live via in-process Python engines.
 
 Usage:
@@ -68,7 +68,7 @@ QUERIES = [
     ("ABS filter",          "scalar",      "SELECT COUNT(*) FROM events WHERE ABS(level - 500) < 100"),
 ]
 
-# AQP queries only TiBeAtDB supports natively
+# AQP queries only TurBoADB supports natively
 AQP_QUERIES = [
     ("APPROX_COUNT_DISTINCT","aqp",  None),  # no SQL for others
     ("APPROX_PERCENTILE p99","aqp",  None),
@@ -118,9 +118,9 @@ def med_ms(eng, sql, n=10, warmup=3):
     times.sort()
     return times[len(times)//2]
 
-# ── Load TiBeAtDB criterion results ──────────────────────────────────────────
+# ── Load TurBoADB criterion results ──────────────────────────────────────────
 
-def load_tbadb_results(criterion_file: str, scale: int) -> dict:
+def load_turboADB_results(criterion_file: str, scale: int) -> dict:
     """
     Map query label → median ms from criterion output.
     Uses the bench names that match the query patterns.
@@ -187,14 +187,14 @@ def fmt(v, is_best=False):
     else:          s = f"{v:.2f}ms"
     return f"**{s}**" if is_best else s
 
-def print_table(scale, tba_map, engines, iters):
+def print_table(scale, turboADB_map, engines, iters):
     eng_names = list(engines.keys())
-    all_names = ["tbadb"] + eng_names
+    all_names = ["turboADB"] + eng_names
 
     print(f"\n{'═'*90}")
     print(f"  {scale:,} ROWS — median latency (lower = better, **bold** = fastest)")
     print(f"{'═'*90}")
-    print(f"  {'Query':<28} {'TiBeAtDB':>12} " +
+    print(f"  {'Query':<28} {'TurBoADB':>12} " +
           " ".join(f"{n.upper():>12}" for n in eng_names) + "  winner")
     print(f"  {'─'*88}")
 
@@ -204,7 +204,7 @@ def print_table(scale, tba_map, engines, iters):
             print(f"  ── {cat.replace('_',' ').upper()} {'─'*50}")
             prev_cat = cat
 
-        v_t = tba_map.get(label)
+        v_t = turboADB_map.get(label)
         v_others = {}
         for name, eng in engines.items():
             if sql:
@@ -212,21 +212,21 @@ def print_table(scale, tba_map, engines, iters):
             else:
                 v_others[name] = None
 
-        all_vals = {"tbadb": v_t, **v_others}
+        all_vals = {"turboADB": v_t, **v_others}
         valid = {k: v for k, v in all_vals.items() if v is not None}
         best_eng = min(valid, key=valid.get) if valid else None
 
         row = f"  {label:<28} "
-        row += fmt(v_t, best_eng=="tbadb").rjust(12) + " "
+        row += fmt(v_t, best_eng=="turboADB").rjust(12) + " "
         for name in eng_names:
             row += fmt(v_others.get(name), best_eng==name).rjust(12) + " "
         row += f" ← {best_eng}" if best_eng else ""
         print(row)
 
-    # AQP (TiBeAtDB only)
-    print(f"\n  ── AQP (TiBeAtDB unique features) {'─'*45}")
+    # AQP (TurBoADB only)
+    print(f"\n  ── AQP (TurBoADB unique features) {'─'*45}")
     for label, cat, _ in AQP_QUERIES:
-        v = tba_map.get(label)
+        v = turboADB_map.get(label)
         print(f"  {label:<28} {fmt(v):>12}  (no equivalent in SQLite/DuckDB/Polars)")
 
     print(f"\n  Legend: µs = microseconds, ms = milliseconds, — = not measured/supported")
@@ -243,8 +243,8 @@ def main():
     print(f"Building {args.scale:,} row dataset...")
     data = generate(args.scale)
 
-    print("Loading TiBeAtDB criterion results...")
-    tba_map = load_tbadb_results(args.criterion, args.scale)
+    print("Loading TurBoADB criterion results...")
+    turboADB_map = load_turboADB_results(args.criterion, args.scale)
 
     print("Setting up SQLite / DuckDB / Polars engines...")
     engines = {}
@@ -259,7 +259,7 @@ def main():
                 try: eng.run(sql)
                 except: pass
 
-    print_table(args.scale, tba_map, engines, args.iterations)
+    print_table(args.scale, turboADB_map, engines, args.iterations)
 
     for eng in engines.values():
         eng.close()

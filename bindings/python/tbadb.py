@@ -1,5 +1,5 @@
 """
-tbadb — Python binding for TiBeAtDB via ctypes.
+tbadb — Python binding for TurBoADB via ctypes.
 
 Usage:
     import tbadb
@@ -25,7 +25,7 @@ from typing import Iterator, List, Optional, Any
 # ── Library loading ────────────────────────────────────────────────────────────
 
 def _find_library() -> ctypes.CDLL:
-    """Locate and load liblsm (TiBeAtDB shared library)."""
+    """Locate and load liblsm (TurBoADB shared library)."""
     # 1. Explicit env var override
     override = os.environ.get("TBADB_LIB")
     if override:
@@ -52,7 +52,7 @@ def _find_library() -> ctypes.CDLL:
         return ctypes.CDLL(sys_name)
 
     raise OSError(
-        "Cannot find TiBeAtDB shared library (liblsm.so). "
+        "Cannot find TurBoADB shared library (liblsm.so). "
         "Build it with `cargo build` and set TBADB_LIB if needed."
     )
 
@@ -137,7 +137,7 @@ TBA_TYPE_TEXT   = 3
 # ── Exceptions ────────────────────────────────────────────────────────────────
 
 class TbaError(Exception):
-    """Raised when the TiBeAtDB C API returns an error."""
+    """Raised when the TurBoADB C API returns an error."""
 
 
 # ── Result iterator ───────────────────────────────────────────────────────────
@@ -217,7 +217,7 @@ class Cursor:
 # ── Connection ────────────────────────────────────────────────────────────────
 
 class Connection:
-    """A connection to a TiBeAtDB database."""
+    """A connection to a TurBoADB database."""
 
     def __init__(self, path: str):
         self._lib = _get_lib()
@@ -282,7 +282,7 @@ class Connection:
 # ── Public API ────────────────────────────────────────────────────────────────
 
 def connect(path: str) -> Connection:
-    """Open or create a TiBeAtDB database at `path`. Returns a Connection."""
+    """Open or create a TurBoADB database at `path`. Returns a Connection."""
     return Connection(path)
 
 

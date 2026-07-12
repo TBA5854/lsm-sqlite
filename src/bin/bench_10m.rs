@@ -153,7 +153,7 @@ fn main() {
     let full_t = t0.elapsed().as_nanos() as f64 / bd_iters as f64 / 1000.0;
 
     // Print markdown
-    println!("# TiBeAtDB Benchmark — 10M Rows");
+    println!("# TurBoADB Benchmark — 10M Rows");
     println!();
     println!("**Date**: {}", chrono_now());
     println!("**Rows**: 10,000,000 (5 columns: id, user_id, status, level, amount)");

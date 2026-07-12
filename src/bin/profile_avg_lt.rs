@@ -48,7 +48,7 @@ fn main() {
     }
 
     let iters = 500u32;
-    println!("{:<40} {:>10}", "Query", "TiBeAtDB µs");
+    println!("{:<40} {:>10}", "Query", "TurBoADB µs");
     println!("{}", "-".repeat(52));
     for (label, sql) in &variants {
         let us = bench(iters, || { let _ = db.execute_sql(sql); });

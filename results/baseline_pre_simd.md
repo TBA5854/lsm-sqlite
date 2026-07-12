@@ -5,7 +5,7 @@
 **Rows**: 10,000,000 (5 columns: id, user_id, status, level, amount)  
 **Buffer**: 512 MB  
 
-## TiBeAtDB Query Timings
+## TurBoADB Query Timings
 
 | Query | µs | ms | Throughput |
 |---|---:|---:|---:|
@@ -34,13 +34,13 @@
 
 ## 4-Engine Comparison
 
-| Query | TiBeAtDB | SQLite | DuckDB | Polars | Best |
+| Query | TurBoADB | SQLite | DuckDB | Polars | Best |
 |---|---:|---:|---:|---:|---|
-| COUNT(*) | **1.31** | 5,210 | 571 | 16.03 | TiBeAtDB |
-| SUM(amount) | **9.32** | 297,383 | 3,319 | 2,997 | TiBeAtDB |
-| AVG(level) | **6.18** | 250,051 | 3,519 | 4,928 | TiBeAtDB |
-| MIN+MAX | **28.08** | 454,963 | 10,110 | 8,714 | TiBeAtDB |
-| 5 aggs | **46.99** | 770,330 | 12,842 | 11,252 | TiBeAtDB |
+| COUNT(*) | **1.31** | 5,210 | 571 | 16.03 | TurBoADB |
+| SUM(amount) | **9.32** | 297,383 | 3,319 | 2,997 | TurBoADB |
+| AVG(level) | **6.18** | 250,051 | 3,519 | 4,928 | TurBoADB |
+| MIN+MAX | **28.08** | 454,963 | 10,110 | 8,714 | TurBoADB |
+| 5 aggs | **46.99** | 770,330 | 12,842 | 11,252 | TurBoADB |
 | COUNT WHERE eq | 13,283 | 214,372 | **3,428** | 15,661 | DuckDB |
 | SUM WHERE gt | 22,730 | 293,263 | **5,850** | 17,831 | DuckDB |
 | COUNT WHERE AND | 21,406 | 237,040 | **6,777** | 23,026 | DuckDB |
@@ -48,7 +48,7 @@
 | SUM WHERE neq | 22,529 | 306,425 | **6,503** | 23,090 | DuckDB |
 | GB status COUNT | 8,202 | 1,474,359 | **4,779** | 10,137 | DuckDB |
 | GB status SUM | 25,579 | 1,793,616 | **7,577** | 11,784 | DuckDB |
-| GB 2col COUNT | **10,083** | 3,295,885 | 37,951 | 243,192 | TiBeAtDB |
+| GB 2col COUNT | **10,083** | 3,295,885 | 37,951 | 243,192 | TurBoADB |
 | GB 2col AVG | 41,360 | 3,638,584 | **38,332** | 345,064 | DuckDB |
 | GB filter SUM | 24,935 | 1,011,348 | **8,256** | 27,534 | DuckDB |
 | TOP10 DESC | 176,743 | 331,430 | **9,715** | 168,402 | DuckDB |
@@ -57,7 +57,7 @@
 | TOP10 2key | 162,688 | 336,991 | **8,239** | 227,124 | DuckDB |
 | TOP5 OFFSET | 200,009 | 333,853 | **9,837** | 268,495 | DuckDB |
 
-**Wins**: TiBeAtDB: 6, SQLite: 0, DuckDB: 14, Polars: 0
+**Wins**: TurBoADB: 6, SQLite: 0, DuckDB: 14, Polars: 0
 
 ## Phase Breakdowns
 
@@ -85,7 +85,7 @@
 | Pipeline overhead | 158,113 |
 
 ## Insert Performance
-- **TiBeAtDB**: 12.28s (814,152 rows/s)
+- **TurBoADB**: 12.28s (814,152 rows/s)
 - **SQLite**: 7.69s
 - **DuckDB**: 127.03s
 - **Polars**: 0.00s (DataFrame from numpy, no insert)
